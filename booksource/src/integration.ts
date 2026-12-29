@@ -329,7 +329,8 @@ function aggregateSearchResults(
 
 async function searchAll(
   payload: Payload,
-  onProgress?: (data: Record<string, unknown>) => void
+  onProgress?: (data: Record<string, unknown>) => void,
+  storagePath?: string
 ): Promise<any> {
   const key = asString(payload.key).trim();
   if (!key) throw new Error("搜索关键词不能为空");
@@ -460,7 +461,7 @@ async function searchAll(
   }
 
   const items = aggregateSearchResults(key, groups, precisionSearch);
-  return {
+  const result = {
     items,
     stats: stats.filter(Boolean),
     cancelled: signal.cancelled,
@@ -468,6 +469,20 @@ async function searchAll(
     totalSources: sources.length,
     searchId,
   };
+  if (storagePath) {
+    try {
+      const dir = bookSourceDir(storagePath);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, "last-search-results.json"),
+        JSON.stringify({ key, precisionSearch, ...result }, null, 2),
+        "utf8"
+      );
+    } catch (error) {
+      console.error("[book-source] write last-search-results.json failed:", error);
+    }
+  }
+  return result;
 }
 
 async function mapLimit<T>(
@@ -695,7 +710,7 @@ export async function handleBookSourceCommand(
       return { ok: true, data: { changed, enabled } };
     }
     case "search":
-      return { ok: true, data: await searchAll(payload, onProgress) };
+      return { ok: true, data: await searchAll(payload, onProgress, storagePath) };
     case "cancelSearch": {
       const searchId = asString(payload.searchId);
       return { ok: true, data: { cancelled: cancelSearchById(searchId) } };

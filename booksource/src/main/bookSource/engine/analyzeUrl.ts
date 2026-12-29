@@ -18,6 +18,7 @@ import { DEFAULT_BOOK_SOURCE_USER_AGENT } from "./bookSourceUserAgent";
 import { evalJs, evalJsAsync } from "./rhinoRuntime";
 import { legadoJsonValueToString } from "./legadoJavaApi";
 import { runBackstageWebView } from "./backstageWebView";
+import { isWebViewAllowed } from "./runtimeFlags";
 import { fetchViaChromiumNet } from "./chromiumNetFetch";
 import { splitAtJsRule } from "./legadoRuleSplit";
 import {
@@ -721,7 +722,9 @@ export class AnalyzeUrl {
       this.extraWebJs ||
       this.urlFetchOptions.webJs?.trim() ||
       undefined;
-    const useWebView = this.urlFetchOptions.webView === true;
+    const webViewAllowed = isWebViewAllowed();
+    const useWebView =
+      this.urlFetchOptions.webView === true && webViewAllowed;
     const webPayload = this.buildWebViewRequestPayload();
 
     if (useWebView && (this.method === "GET" || this.method === "POST")) {
@@ -769,7 +772,7 @@ export class AnalyzeUrl {
         res = { ...res, body: String(nextBody) };
       }
     }
-    if (webJs) {
+    if (webJs && webViewAllowed) {
       const webBody = await runBackstageWebView({
         html: res.body,
         url: res.url,

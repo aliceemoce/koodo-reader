@@ -1,4 +1,5 @@
 import { BrowserWindow } from "electron";
+import path from "node:path";
 import type { BookSourceRecord } from "@shared/bookSource/types";
 import {
   headersToLoadUrlExtraHeaders,
@@ -259,14 +260,18 @@ export async function runBackstageWebView(
     height: 800,
     webPreferences: {
       nodeIntegration: false,
-      contextIsolation: true,
+      // 对齐 Android BackstageWebView：页面 alert/confirm/prompt 直接忽略，不弹原生框阻塞搜索。
+      // preload 需与页面同一主世界才能覆盖 window.alert，故关闭 contextIsolation（仍禁用 nodeIntegration + sandbox）。
+      contextIsolation: false,
       sandbox: true,
+      preload: path.join(__dirname, "backstageWebViewPreload.js"),
       // 对齐 Legado blockNetworkImage：挡图片，减轻多余 HTTPS 握手失败噪音
       javascript: true,
       images: false,
     },
   });
   registerBackstageWindow(win);
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
   const run = async (): Promise<string> => {
     const wc = win.webContents;

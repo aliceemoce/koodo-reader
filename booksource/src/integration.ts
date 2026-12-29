@@ -38,6 +38,7 @@ import {
 } from "./main/bookSource/engine/webBook";
 import { getChapterContentWithCache } from "./main/bookSource/engine/getChapterContentWithCache";
 import { setInteractiveVerificationEnabled } from "./main/bookSource/engine/sourceVerification";
+import { setWebViewAllowed } from "./main/bookSource/engine/runtimeFlags";
 
 export type NetworkBookMeta = {
   key: string;
@@ -395,6 +396,7 @@ async function searchAll(
   // 对齐 Legado SearchModel：大源池（>30 个启用源）设置 allowWebView = false，
   // 批量搜索期间禁止一切登录/验证/验证码交互弹窗；小源池仍允许手动验证。
   setInteractiveVerificationEnabled(sources.length <= 30);
+  setWebViewAllowed(sources.length <= 30);
   try {
     await mapLimit(
       sources,
@@ -457,6 +459,7 @@ async function searchAll(
     );
   } finally {
     setInteractiveVerificationEnabled(true);
+    setWebViewAllowed(true);
     searchSignals.delete(searchId);
   }
 

@@ -6,6 +6,7 @@ import Manager from "../pages/manager";
 import Login from "../pages/login";
 import Stats from "../pages/stats";
 import HtmlReader from "../pages/reader";
+import NetworkReader from "../pages/networkReader";
 import _Redirect from "../pages/redirect";
 
 const Router = () => {
@@ -178,6 +179,7 @@ const Router = () => {
         <Route element={<HtmlReader />} path="/mhtml/*" />
         <Route element={<HtmlReader />} path="/href/*" />
         <Route element={<HtmlReader />} path="/pdf/*" />
+        <Route element={<NetworkReader />} path="/network/*" />
         <Route element={<_Redirect />} path="/" />
       </Routes>
     </HashRouter>

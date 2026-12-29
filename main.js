@@ -83,6 +83,26 @@ const configDir = app.getPath("userData");
 const dirPath = path.join(configDir, "uploads");
 // 数据目录（即渲染进程的 getStorageLocation，见 "storage-location"）
 const dataPath = path.join(dirPath, "data");
+// 网络书：开源阅读（Legado）书源引擎（源码在 booksource/，由 scripts/build-book-source.mjs 打包）
+let bookSourceModule = null;
+const getBookSourceModule = () => {
+  if (!bookSourceModule) {
+    bookSourceModule = require("./src/utils/main/book-source.bundle.cjs");
+  }
+  return bookSourceModule;
+};
+ipcMain.handle("book-source-command", async (_event, request) => {
+  try {
+    const mod = getBookSourceModule();
+    return await mod.handleBookSourceCommand(request || {});
+  } catch (error) {
+    console.error("[book-source] command failed:", error);
+    return {
+      ok: false,
+      error: error && error.message ? error.message : String(error),
+    };
+  }
+});
 // 听书缓存目录
 const getTTSCacheDirPath = () => path.join(dirPath, "tts");
 // 临时缓存目录：漫画解包、OCR 结果、整页翻译缓存与书籍导入临时文件

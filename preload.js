@@ -6,6 +6,7 @@ const INVOKE_CHANNELS = new Set([
   "discord-rpc-clear",
   "update-win-app",
   "open-book",
+  "book-source-command",
   "generate-tts",
   "get-tts-voices",
   "get-cached-tts",

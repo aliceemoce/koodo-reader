@@ -240,6 +240,46 @@ class BookUtil {
     });
   }
   static async redirectBook(book: BookModel) {
+    // 网络书：不落本地书籍文件，直接进入网络书阅读页（正文按章向书源实时拉取）
+    if (book.format === "NETWORK") {
+      const networkUrl = `${window.location.href.split("#")[0]}#/network/${
+        book.key
+      }?title=${encodeURIComponent(book.name)}&file=${book.key}`;
+      if (isElectron) {
+        const markdownSyncConfig = ConfigService.getObjectConfig(
+          "markdownSyncConfig",
+          "thirdpartyToken",
+          {}
+        );
+        const markdownSyncPath =
+          markdownSyncConfig && typeof markdownSyncConfig.folder === "string"
+            ? markdownSyncConfig.folder
+            : "";
+        if (ConfigService.getReaderConfig("isOpenInMain") === "yes") {
+          window.electronAPI.invoke("new-tab", {
+            url: networkUrl,
+            storagePath: getStorageLocation(),
+            markdownSyncPath,
+            bookPath: "",
+          });
+        } else {
+          window.electronAPI.invoke("open-book", {
+            url: networkUrl,
+            storagePath: getStorageLocation(),
+            markdownSyncPath,
+            bookPath: "",
+            isMergeWord: ConfigService.getReaderConfig("isMergeWord"),
+            isAutoFullscreen: ConfigService.getReaderConfig("isAutoFullscreen"),
+            isAutoMaximize: ConfigService.getReaderConfig("isAutoMaximize"),
+            isPreventSleep: ConfigService.getReaderConfig("isPreventSleep"),
+            isAlwaysOnTop: ConfigService.getReaderConfig("isAlwaysOnTop"),
+          });
+        }
+      } else {
+        window.open(networkUrl);
+      }
+      return;
+    }
     let toastId = "offline-book-" + book.key;
 
     // Wait for any ongoing download to complete before starting a new one

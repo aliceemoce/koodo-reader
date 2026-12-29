@@ -131,9 +131,36 @@ export function listEnabledTextSources(): BookSourceRecord[] {
   const rows = getDb()
     .prepare(`SELECT json FROM book_sources WHERE enabled = 1`)
     .all() as { json: string }[];
+  // 对齐 Legado SearchScope.getBookSources：allEnabled() 包含全部启用书源（含音频/漫画类型），
+  // 按 customOrder 升序；搜索时再交给引擎逐源处理。
   return rows
     .map(rowToRecord)
-    .filter(isTextBookSource);
+    .sort((a, b) => (a.customOrder ?? 0) - (b.customOrder ?? 0));
+}
+
+export function toggleAllBookSources(enabled: boolean): number {
+  const database = getDb();
+  const rows = database
+    .prepare(`SELECT book_source_url, json FROM book_sources`)
+    .all() as Array<{ book_source_url: string; json: string }>;
+  const update = database.prepare(
+    `UPDATE book_sources SET enabled = ?, json = ? WHERE book_source_url = ?`,
+  );
+  let changed = 0;
+  const run = database.transaction(() => {
+    for (const row of rows) {
+      try {
+        const rec = rowToRecord(row);
+        rec.enabled = enabled;
+        update.run(enabled ? 1 : 0, JSON.stringify(rec), row.book_source_url);
+        changed += 1;
+      } catch (error) {
+        console.error("[book-source] toggleAll failed:", row.book_source_url, error);
+      }
+    }
+  });
+  run();
+  return changed;
 }
 
 export function getBookSource(url: string): BookSourceRecord | null {
@@ -144,9 +171,6 @@ export function getBookSource(url: string): BookSourceRecord | null {
 }
 
 export function saveBookSource(source: BookSourceRecord): void {
-  if (!isTextBookSource(source)) {
-    throw new Error("仅支持文本类型书源");
-  }
   const now = Date.now();
   const existing = getBookSource(source.bookSourceUrl);
   let customOrder = source.customOrder;
@@ -165,7 +189,10 @@ export function saveBookSource(source: BookSourceRecord): void {
     customOrder,
     lastUpdateTime: source.lastUpdateTime ?? now,
     enabled: source.enabled !== false,
-    bookSourceType: 0,
+    bookSourceType:
+      typeof source.bookSourceType === "number" && Number.isFinite(source.bookSourceType)
+        ? source.bookSourceType
+        : 0,
   };
   getDb()
     .prepare(
@@ -188,6 +215,100 @@ export function saveBookSource(source: BookSourceRecord): void {
       lastUpdateTime: record.lastUpdateTime ?? now,
       json: JSON.stringify(record),
     });
+}
+
+/**
+ * 批量保存书源（9000 级导入用）：单事务 + 复用预编译语句 + 预读已有 customOrder，
+ * 避免逐条 getBookSource/listCustomOrders 造成 O(n²) 解析。
+ */
+export function saveBookSources(sources: BookSourceRecord[]): {
+  imported: number;
+  updated: number;
+  failed: number;
+} {
+  const database = getDb();
+  const existingOrders = new Map<string, number>();
+  const rows = database
+    .prepare(`SELECT book_source_url, json FROM book_sources`)
+    .all() as Array<{ book_source_url: string; json: string }>;
+  let minOrder = 0;
+  let hasOrder = false;
+  for (const row of rows) {
+    try {
+      const rec = rowToRecord(row);
+      const order = rec.customOrder ?? 0;
+      existingOrders.set(row.book_source_url, order);
+      if (!hasOrder || order < minOrder) minOrder = order;
+      hasOrder = true;
+    } catch {
+      existingOrders.set(row.book_source_url, 0);
+    }
+  }
+  const insert = database.prepare(
+    `INSERT INTO book_sources (book_source_url, book_source_name, book_source_group, enabled, book_source_type, last_update_time, json)
+     VALUES (@bookSourceUrl, @bookSourceName, @bookSourceGroup, @enabled, @bookSourceType, @lastUpdateTime, @json)
+     ON CONFLICT(book_source_url) DO UPDATE SET
+       book_source_name = excluded.book_source_name,
+       book_source_group = excluded.book_source_group,
+       enabled = excluded.enabled,
+       book_source_type = excluded.book_source_type,
+       last_update_time = excluded.last_update_time,
+       json = excluded.json`,
+  );
+  const now = Date.now();
+  let imported = 0;
+  let updated = 0;
+  let failed = 0;
+  const run = database.transaction(() => {
+    for (const source of sources) {
+      try {
+        if (!source?.bookSourceUrl || !source?.bookSourceName) {
+          failed += 1;
+          continue;
+        }
+        const exists = existingOrders.has(source.bookSourceUrl);
+        let customOrder = source.customOrder;
+        if (!exists) {
+          if (customOrder == null || !Number.isFinite(customOrder)) {
+            minOrder -= 1;
+            customOrder = minOrder;
+          }
+        } else if (customOrder == null || !Number.isFinite(customOrder)) {
+          customOrder = existingOrders.get(source.bookSourceUrl) ?? 0;
+        }
+        const record: BookSourceRecord = {
+          ...source,
+          customOrder,
+          lastUpdateTime: source.lastUpdateTime ?? now,
+          enabled: source.enabled !== false,
+          bookSourceType:
+            typeof source.bookSourceType === "number" &&
+            Number.isFinite(source.bookSourceType)
+              ? source.bookSourceType
+              : 0,
+        };
+        insert.run({
+          bookSourceUrl: record.bookSourceUrl,
+          bookSourceName: record.bookSourceName,
+          bookSourceGroup: record.bookSourceGroup ?? null,
+          enabled: record.enabled ? 1 : 0,
+          bookSourceType: record.bookSourceType,
+          lastUpdateTime: record.lastUpdateTime ?? now,
+          json: JSON.stringify(record),
+        });
+        if (exists) updated += 1;
+        else {
+          imported += 1;
+          existingOrders.set(record.bookSourceUrl, customOrder as number);
+        }
+      } catch (error) {
+        console.error("[book-source] batch save failed:", source?.bookSourceUrl, error);
+        failed += 1;
+      }
+    }
+  });
+  run();
+  return { imported, updated, failed };
 }
 
 export function deleteBookSources(urls: string[]): number {

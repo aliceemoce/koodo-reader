@@ -91,10 +91,22 @@ const getBookSourceModule = () => {
   }
   return bookSourceModule;
 };
-ipcMain.handle("book-source-command", async (_event, request) => {
+ipcMain.handle("book-source-command", async (event, request) => {
   try {
     const mod = getBookSourceModule();
-    return await mod.handleBookSourceCommand(request || {});
+    const onProgress =
+      request && request.action === "search"
+        ? (progress) => {
+            try {
+              if (!event.sender.isDestroyed()) {
+                event.sender.send("book-source-search-progress", progress);
+              }
+            } catch {
+              // 窗口关闭后忽略
+            }
+          }
+        : undefined;
+    return await mod.handleBookSourceCommand(request || {}, onProgress);
   } catch (error) {
     console.error("[book-source] command failed:", error);
     return {

@@ -63,6 +63,17 @@ export type NetworkSearchItem = {
   infoHtml?: string;
   infoUrl?: string;
   tocUrl?: string;
+  origins?: string[];
+  originNames?: string[];
+  originCount?: number;
+};
+
+export type NetworkSearchProgress = {
+  searchId: string;
+  completed: number;
+  total: number;
+  foundCount: number;
+  failedCount: number;
 };
 
 export type NetworkSearchStat = {
@@ -110,14 +121,38 @@ export const deleteBookSources = (urls: string[]) =>
 export const toggleBookSource = (url: string, enabled: boolean) =>
   invokeBookSource<{ ok: boolean }>("toggleSource", { url, enabled });
 
-export const searchNetworkBooks = (key: string, sourceUrls?: string[]) =>
+export const toggleAllBookSources = (enabled: boolean) =>
+  invokeBookSource<{ changed: number; enabled: boolean }>("toggleAllSources", {
+    enabled,
+  });
+
+export const searchNetworkBooks = (
+  key: string,
+  sourceUrls?: string[],
+  searchId?: string
+) =>
   invokeBookSource<{
     items: NetworkSearchItem[];
     stats: NetworkSearchStat[];
+    cancelled?: boolean;
+    foundCount?: number;
+    totalSources?: number;
+    searchId?: string;
   }>("search", {
     key,
     ...(sourceUrls && sourceUrls.length ? { sourceUrls } : {}),
+    ...(searchId ? { searchId } : {}),
   });
+
+export const cancelNetworkSearch = (searchId: string) =>
+  invokeBookSource<{ cancelled: boolean }>("cancelSearch", { searchId });
+
+export const onNetworkSearchProgress = (
+  listener: (progress: NetworkSearchProgress) => void
+): (() => void) => {
+  if (!window?.electronAPI?.on) return () => {};
+  return window.electronAPI.on("book-source-search-progress", listener);
+};
 
 export const addNetworkBook = (meta: Partial<NetworkBookMeta>) =>
   invokeBookSource<{ meta: NetworkBookMeta }>("addNetworkBook", { meta });

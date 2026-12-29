@@ -147,6 +147,10 @@ export type SearchBookItem = {
   infoUrl?: string;
   /** 对齐 Legado：getInfoItem 阶段已解析的 tocUrl */
   tocUrl?: string;
+  /** 聚合结果：同一 name+author 合并后的全部来源（对齐 Legado SearchBook.origins） */
+  origins?: string[];
+  originNames?: string[];
+  originCount?: number;
 };
 
 /**
@@ -386,9 +390,12 @@ export function normalizeBookSource(raw: unknown): BookSourceRecord | null {
   const name =
     typeof o.bookSourceName === "string" ? o.bookSourceName.trim() : "";
   if (!url || !name) return null;
+  // Legado 书源类型：0 文本 / 1 音频 / 2 漫画 / 3 其他。全部保留入库，
+  // 搜索源集合对齐 Legado allEnabled（不按类型提前丢弃）。
   const type =
-    typeof o.bookSourceType === "number" ? o.bookSourceType : BOOK_SOURCE_TYPE_TEXT;
-  if (type !== BOOK_SOURCE_TYPE_TEXT) return null;
+    typeof o.bookSourceType === "number" && Number.isFinite(o.bookSourceType)
+      ? o.bookSourceType
+      : BOOK_SOURCE_TYPE_TEXT;
   return { ...(o as BookSourceRecord), bookSourceUrl: url, bookSourceName: name, bookSourceType: type };
 }
 

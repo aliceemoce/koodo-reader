@@ -19,10 +19,7 @@ import {
   type BookSourceRecord,
   type SearchBookItem,
 } from "@shared/bookSource/types";
-import {
-  searchMatchTier,
-  searchResultRelevance,
-} from "@shared/bookSource/url";
+import { searchMatchTier } from "@shared/bookSource/url";
 
 import { registerColortxtLocalProtocol } from "./main/colortxtLocalProtocol";
 import {
@@ -30,7 +27,8 @@ import {
   getBookSource,
   listBookSources,
   listEnabledTextSources,
-  saveBookSource,
+  saveBookSources,
+  toggleAllBookSources,
   toggleBookSource,
 } from "./main/bookSource/store/bookSourceStore";
 import {
@@ -209,34 +207,133 @@ async function importSources(payload: Payload): Promise<any> {
       updated: 0,
       total: 0,
       invalid: 1,
-      error: "没有解析到有效的文本类型书源",
+      error: "没有解析到有效的书源（需包含 bookSourceName 和 bookSourceUrl）",
     };
   }
-  let imported = 0;
-  let updated = 0;
-  let failed = 0;
-  for (const source of sources) {
-    try {
-      const existing = getBookSource(source.bookSourceUrl);
-      saveBookSource(source);
-      if (existing) updated += 1;
-      else imported += 1;
-    } catch (error) {
-      console.error("[book-source] save source failed:", error);
-      failed += 1;
-    }
-  }
+  const result = saveBookSources(sources);
   return {
-    imported,
-    updated,
+    imported: result.imported,
+    updated: result.updated,
     total: sources.length,
-    invalid: failed,
+    invalid: result.failed,
   };
 }
 
-async function searchAll(payload: Payload): Promise<any> {
+type SearchSignal = {
+  cancelled: boolean;
+  waiters: Set<() => void>;
+};
+
+const searchSignals = new Map<string, SearchSignal>();
+
+function cancelSearchById(searchId: string): boolean {
+  const signal = searchSignals.get(searchId);
+  if (!signal) return false;
+  signal.cancelled = true;
+  for (const notify of Array.from(signal.waiters)) notify();
+  signal.waiters.clear();
+  return true;
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: SearchSignal): Promise<T> {
+  if (signal.cancelled) return Promise.reject(new Error("搜索已停止"));
+  return new Promise<T>((resolve, reject) => {
+    const onCancel = () => {
+      signal.waiters.delete(onCancel);
+      reject(new Error("搜索已停止"));
+    };
+    signal.waiters.add(onCancel);
+    promise.then(
+      (value) => {
+        signal.waiters.delete(onCancel);
+        resolve(value);
+      },
+      (error) => {
+        signal.waiters.delete(onCancel);
+        reject(error);
+      }
+    );
+  });
+}
+
+/**
+ * 对齐 Legado SearchModel.rebuildAggregate：
+ *  - 同一 name+author 合并为一个条目，记录 origins / originNames
+ *  - 完全匹配（name 或 author === 关键词）优先，其次包含，最后其他（精准模式下不要其他）
+ *  - 完全匹配与包含匹配按来源数降序；其他保持首次出现顺序
+ */
+function aggregateSearchResults(
+  key: string,
+  groups: Map<string, SearchBookItem[]>,
+  precisionSearch: boolean
+): SearchBookItem[] {
+  const equal: SearchBookItem[] = [];
+  const contains: SearchBookItem[] = [];
+  const other: SearchBookItem[] = [];
+  const equalIndex = new Map<string, SearchBookItem>();
+  const containsIndex = new Map<string, SearchBookItem>();
+  const otherIndex = new Map<string, SearchBookItem>();
+
+  const addOrMerge = (
+    books: SearchBookItem[],
+    index: Map<string, SearchBookItem>,
+    book: SearchBookItem,
+    sourceUrl: string,
+    sourceName: string
+  ) => {
+    const mergeKey = book.name + "\u0000" + (book.author || "");
+    const origin = book.origin || sourceUrl;
+    const originName = book.originName || sourceName;
+    const existing = index.get(mergeKey);
+    if (!existing) {
+      const copy: SearchBookItem = {
+        ...book,
+        origin,
+        originName,
+        origins: [origin],
+        originNames: [originName],
+        originCount: 1,
+      };
+      books.push(copy);
+      index.set(mergeKey, copy);
+      return;
+    }
+    if (!existing.origins) existing.origins = [existing.origin];
+    if (!existing.originNames) existing.originNames = [existing.originName];
+    if (!existing.origins.includes(origin)) {
+      existing.origins.push(origin);
+      existing.originNames.push(originName);
+    }
+    existing.originCount = existing.origins.length;
+  };
+
+  for (const books of groups.values()) {
+    for (const book of books) {
+      const sourceUrl = book.origin || "";
+      const sourceName = book.originName || "";
+      const tier = searchMatchTier(book.name, book.author, key);
+      if (tier === "exact") {
+        addOrMerge(equal, equalIndex, book, sourceUrl, sourceName);
+      } else if (tier === "contains") {
+        addOrMerge(contains, containsIndex, book, sourceUrl, sourceName);
+      } else if (!precisionSearch) {
+        addOrMerge(other, otherIndex, book, sourceUrl, sourceName);
+      }
+    }
+  }
+  equal.sort((a, b) => (b.originCount || 1) - (a.originCount || 1));
+  contains.sort((a, b) => (b.originCount || 1) - (a.originCount || 1));
+  return precisionSearch ? [...equal, ...contains] : [...equal, ...contains, ...other];
+}
+
+async function searchAll(
+  payload: Payload,
+  onProgress?: (data: Record<string, unknown>) => void
+): Promise<any> {
   const key = asString(payload.key).trim();
   if (!key) throw new Error("搜索关键词不能为空");
+  const searchId =
+    asString(payload.searchId) || "search_" + Date.now() + "_" + Math.random().toString(36).slice(2);
   const scope: string[] = Array.isArray(payload.sourceUrls)
     ? payload.sourceUrls.filter((u: unknown): u is string => typeof u === "string")
     : [];
@@ -249,12 +346,16 @@ async function searchAll(payload: Payload): Promise<any> {
       if (seen.has(url)) continue;
       seen.add(url);
       const source = getBookSource(url);
-      if (source && source.searchUrl?.trim()) sources.push(source);
+      if (source) sources.push(source);
     }
   } else {
-    sources = listEnabledTextSources().filter((s) => s.searchUrl?.trim());
+    // 对齐 Legado SearchScope.getBookSources -> allEnabled()：所有启用书源（含音频/漫画），
+    // 不在这里按 searchUrl 或类型提前过滤；没有 searchUrl 的源由引擎按 Legado 同样报错记入失败。
+    sources = listEnabledTextSources();
   }
 
+  const signal: SearchSignal = { cancelled: false, waiters: new Set() };
+  searchSignals.set(searchId, signal);
   const stats: Array<{
     url: string;
     name: string;
@@ -262,62 +363,109 @@ async function searchAll(payload: Payload): Promise<any> {
     failed: boolean;
     error?: string;
   }> = new Array(sources.length);
-
-  let items: SearchBookItem[] = [];
-  await mapLimit(sources, 4, async (source, index) => {
-    const logs: string[] = [];
+  const groups = new Map<string, SearchBookItem[]>();
+  const concurrency = Math.max(
+    1,
+    Math.min(128, Number(payload.concurrency) || 16)
+  );
+  let completed = 0;
+  let failedCount = 0;
+  let foundCount = 0;
+  let lastProgressAt = 0;
+  const emitProgress = (force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 400) return;
+    lastProgressAt = now;
     try {
-      const found = await withTimeout(
-        searchBook(source, key, 1, logs),
-        30000,
-        "[" + source.bookSourceName + "] 搜索"
-      );
-      let filtered = found;
-      if (precisionSearch) {
-        filtered = found.filter(
-          (item) => searchMatchTier(item.name, item.author, key) !== "other"
-        );
-      }
-      stats[index] = {
-        url: source.bookSourceUrl,
-        name: source.bookSourceName,
-        count: filtered.length,
-        failed: false,
-      };
-      items.push(...filtered);
-    } catch (error) {
-      stats[index] = {
-        url: source.bookSourceUrl,
-        name: source.bookSourceName,
-        count: 0,
-        failed: true,
-        error: errorMessage(error),
-      };
+      onProgress({
+        searchId,
+        completed,
+        total: sources.length,
+        foundCount,
+        failedCount,
+      });
+    } catch {
+      // 渲染进程已关闭/窗口销毁时忽略进度发送错误
     }
-  });
+  };
 
-  items = items
-    .slice()
-    .sort(
-      (a, b) =>
-        searchResultRelevance(b.name, b.author, key) -
-        searchResultRelevance(a.name, a.author, key)
-    )
-    .slice(0, 2000);
+  try {
+    await mapLimit(
+      sources,
+      concurrency,
+      async (source, index) => {
+        if (signal.cancelled) return;
+        const logs: string[] = [];
+        try {
+          const found = await raceWithSignal(
+            withTimeout(
+              searchBook(source, key, 1, logs),
+              30000,
+              "[" + source.bookSourceName + "] 搜索"
+            ),
+            signal
+          );
+          if (signal.cancelled) return;
+          let filtered = found;
+          if (precisionSearch) {
+            filtered = found.filter(
+              (item) => searchMatchTier(item.name, item.author, key) !== "other"
+            );
+          }
+          stats[index] = {
+            url: source.bookSourceUrl,
+            name: source.bookSourceName,
+            count: filtered.length,
+            failed: false,
+          };
+          if (filtered.length) groups.set(source.bookSourceUrl, filtered);
+          foundCount += filtered.length;
+        } catch (error) {
+          if (signal.cancelled) return;
+          failedCount += 1;
+          stats[index] = {
+            url: source.bookSourceUrl,
+            name: source.bookSourceName,
+            count: 0,
+            failed: true,
+            error: errorMessage(error),
+          };
+        } finally {
+          if (!signal.cancelled) {
+            completed += 1;
+            emitProgress(completed >= sources.length);
+          }
+        }
+      },
+      () => signal.cancelled
+    );
+  } finally {
+    searchSignals.delete(searchId);
+  }
 
-  return { items, stats };
+  const items = aggregateSearchResults(key, groups, precisionSearch);
+  return {
+    items,
+    stats: stats.filter(Boolean),
+    cancelled: signal.cancelled,
+    foundCount,
+    totalSources: sources.length,
+    searchId,
+  };
 }
 
 async function mapLimit<T>(
   items: T[],
   limit: number,
-  worker: (item: T, index: number) => Promise<void>
+  worker: (item: T, index: number) => Promise<void>,
+  shouldStop?: () => boolean
 ): Promise<void> {
   let cursor = 0;
   const runners = Array.from(
     { length: Math.min(limit, items.length) },
     async () => {
-      while (cursor < items.length) {
+      while (cursor < items.length && !(shouldStop && shouldStop())) {
         const index = cursor++;
         await worker(items[index], index);
       }
@@ -504,7 +652,10 @@ function handleDeleteNetworkBook(key: string, storagePath: string): boolean {
  * 统一入口：ipcMain.handle("book-source-command", (event, request) => ...)
  * request = { action, storagePath, payload }
  */
-export async function handleBookSourceCommand(request: Payload): Promise<any> {
+export async function handleBookSourceCommand(
+  request: Payload,
+  onProgress?: (data: Record<string, unknown>) => void
+): Promise<any> {
   ensureProtocol();
   const action = asString(request?.action);
   const storagePath = asString(request?.storagePath);
@@ -523,8 +674,17 @@ export async function handleBookSourceCommand(request: Payload): Promise<any> {
     case "toggleSource":
       toggleBookSource(asString(payload.url), payload.enabled !== false);
       return { ok: true, data: { ok: true } };
+    case "toggleAllSources": {
+      const enabled = payload.enabled !== false;
+      const changed = toggleAllBookSources(enabled);
+      return { ok: true, data: { changed, enabled } };
+    }
     case "search":
-      return { ok: true, data: await searchAll(payload) };
+      return { ok: true, data: await searchAll(payload, onProgress) };
+    case "cancelSearch": {
+      const searchId = asString(payload.searchId);
+      return { ok: true, data: { cancelled: cancelSearchById(searchId) } };
+    }
     case "getBookInfo":
       return { ok: true, data: await handleGetBookInfo(payload) };
     case "getChapterList":

@@ -125,6 +125,7 @@ const EVENT_CHANNELS = new Set([
   "download-app-progress",
   "backup-progress",
   "restore-progress",
+  "book-source-search-progress",
 ]);
 
 const assertChannel = (set, channel) => {

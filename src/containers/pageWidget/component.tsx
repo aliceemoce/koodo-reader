@@ -5,6 +5,11 @@ import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import { Trans } from "react-i18next";
 import { getBatchTrans, getWordDefinitions } from "../../utils/request/reader";
 import {
+  hasConfiguredAIModel,
+  localPolishTexts,
+  localTranslateTexts,
+} from "../../utils/request/aiCompletion";
+import {
   detectLocalLanguage,
   getFullTranslationTarget,
   isFixedLayoutComic,
@@ -213,8 +218,7 @@ const PageWidget = () => {
         !ConfigService.getAllListConfig("fullTranslationBooks").includes(
           currentBook.key
         ) ||
-        ConfigService.getReaderConfig("fullTranslationMode") === "no" ||
-        !isAuthed
+        ConfigService.getReaderConfig("fullTranslationMode") === "no"
       ) {
         return;
       }
@@ -222,6 +226,9 @@ const PageWidget = () => {
       let batchTransTexts: string[] = await rendition.getBatchTransTexts();
       if (batchTransTexts && batchTransTexts.length > 0) {
         let targetLang = getFullTranslationTarget();
+        const isPolishMode =
+          ConfigService.getReaderConfig("fullTransUsePolish") === "yes";
+        const cacheKey = isPolishMode ? "polish" : targetLang;
         let chapterDocIndex = "";
         if (typeof rendition.getPosition === "function") {
           chapterDocIndex = rendition.getPosition()?.chapterDocIndex || "";
@@ -237,7 +244,7 @@ const PageWidget = () => {
         let pendingIndexes: number[] = [];
         let pendingTexts: string[] = [];
         batchTransTexts.forEach((text, index) => {
-          let cachedText = cache[targetLang] && cache[targetLang][text];
+          let cachedText = cache[cacheKey] && cache[cacheKey][text];
           if (cachedText !== undefined) {
             translatedTexts[index] = cachedText;
           } else {
@@ -246,19 +253,41 @@ const PageWidget = () => {
           }
         });
         if (pendingTexts.length > 0) {
-          let res = await getBatchTrans(pendingTexts, "Automatic", targetLang);
-          if (res && res.data && res.data.texts) {
-            pendingIndexes.forEach((index, i) => {
-              translatedTexts[index] = res.data.texts[i];
-              if (isRateLimitedResult(res.data.texts[i])) {
-                return;
-              }
-              if (!cache[targetLang]) {
-                cache[targetLang] = {};
-              }
-              cache[targetLang][batchTransTexts[index]] = res.data.texts[i];
-            });
-            saveTransCache(chapterDocIndex, cache);
+          try {
+            let res;
+            if (isPolishMode) {
+              res = await localPolishTexts(pendingTexts);
+            } else if (hasConfiguredAIModel("aiTranslateModel")) {
+              res = await localTranslateTexts(
+                pendingTexts,
+                "Automatic",
+                targetLang
+              );
+            } else if (isAuthed) {
+              res = await getBatchTrans(pendingTexts, "Automatic", targetLang);
+            } else {
+              throw new Error("请先在设置 → AI 服务中配置 AI 翻译模型");
+            }
+            if (res && res.data && res.data.texts) {
+              pendingIndexes.forEach((index, i) => {
+                translatedTexts[index] = res.data.texts[i];
+                if (isRateLimitedResult(res.data.texts[i])) {
+                  return;
+                }
+                if (!cache[cacheKey]) {
+                  cache[cacheKey] = {};
+                }
+                cache[cacheKey][batchTransTexts[index]] = res.data.texts[i];
+              });
+              saveTransCache(chapterDocIndex, cache);
+            }
+          } catch (error) {
+            toast.error(
+              t(isPolishMode ? "Polish failed" : "Translation failed") +
+                ": " +
+                (error instanceof Error ? error.message : String(error))
+            );
+            return;
           }
         }
         if (translatedTexts.every((text) => text !== undefined)) {
@@ -276,8 +305,7 @@ const PageWidget = () => {
       if (
         !ConfigService.getAllListConfig("wordDefinitionBooks").includes(
           currentBook.key
-        ) ||
-        !isAuthed
+        )
       ) {
         return;
       }

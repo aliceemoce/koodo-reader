@@ -47,7 +47,7 @@ const POPUP_POS_KEY = "popupBoxPosition";
 const DEFAULT_WIDTH = 500;
 const PREVIEW_EXTRA_WIDTH = 320;
 const PREVIEW_EXTRA_HEIGHT = 120;
-const POPUP_MODES = ["note", "trans", "dict", "assistant"];
+const POPUP_MODES = ["note", "trans", "dict", "assistant", "polish"];
 
 function getDefaultHeight(menuMode: string) {
   if (menuMode === "assistant") return 400;
@@ -485,7 +485,10 @@ const PopupBox = (props: PopupBoxProps) => {
     <div
       style={{
         display:
-          isShowUrl && (menuMode === "dict" || menuMode === "trans")
+          isShowUrl &&
+          (menuMode === "dict" ||
+            menuMode === "trans" ||
+            menuMode === "polish")
             ? "none"
             : "block",
       }}
@@ -496,6 +499,8 @@ const PopupBox = (props: PopupBoxProps) => {
             <PopupNote {...(PopupProps as any)} />
           ) : menuMode === "trans" ? (
             <PopupTrans {...(PopupProps as any)} />
+          ) : menuMode === "polish" ? (
+            <PopupTrans {...(PopupProps as any)} isPolish={true} />
           ) : menuMode === "dict" ? (
             <PopupDict {...(PopupProps as any)} />
           ) : menuMode === "assistant" ? (

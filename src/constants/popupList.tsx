@@ -14,7 +14,8 @@ export type PopupOptionKey =
   | "browser"
   | "speaker"
   | "speech-start"
-  | "assistant";
+  | "assistant"
+  | "polish";
 
 export interface PopupOptionItem {
   key: PopupOptionKey;
@@ -95,6 +96,13 @@ export const popupList: PopupOptionItem[] = [
     icon: "ai-assist",
     defaultEnabled: true,
   },
+  {
+    key: "polish",
+    name: "polish",
+    title: "Polish",
+    icon: "translation",
+    defaultEnabled: true,
+  },
 ];
 
 const popupOptionKeySet = new Set(popupList.map((item) => item.key));
@@ -121,7 +129,30 @@ export const getPopupOptionOrder = () => {
   ) as PopupOptionKey[];
 };
 
+const ensurePolishOptionVisible = () => {
+  if (
+    ConfigService.getReaderConfig("popupPolishOptionMigrated") === "yes"
+  ) {
+    return;
+  }
+  const savedEnabled = ConfigService.getAllListConfig(
+    POPUP_OPTION_ENABLED_CONFIG
+  );
+  if (
+    Array.isArray(savedEnabled) &&
+    savedEnabled.length > 0 &&
+    !savedEnabled.includes("polish")
+  ) {
+    ConfigService.setAllListConfig(
+      [...savedEnabled, "polish"],
+      POPUP_OPTION_ENABLED_CONFIG
+    );
+  }
+  ConfigService.setReaderConfig("popupPolishOptionMigrated", "yes");
+};
+
 export const getEnabledPopupOptionKeys = () => {
+  ensurePolishOptionVisible();
   const savedEnabled = ConfigService.getAllListConfig(
     POPUP_OPTION_ENABLED_CONFIG
   );

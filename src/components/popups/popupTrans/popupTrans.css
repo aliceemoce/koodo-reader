@@ -233,3 +233,11 @@
   display: flex;
   justify-content: flex-end;
 }
+.polish-container {
+  margin-top: 0;
+  height: 100%;
+  box-sizing: border-box;
+}
+.polish-container .trans-box {
+  height: 100%;
+}

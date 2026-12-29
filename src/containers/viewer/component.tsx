@@ -1039,6 +1039,7 @@ const Viewer = (props: ViewerProps) => {
         (isOpenMenu &&
           (menuMode === "dict" ||
             menuMode === "trans" ||
+            menuMode === "polish" ||
             menuMode === "assistant" ||
             menuMode === "note"))) ? (
         <PopupBox

@@ -20,9 +20,11 @@ import {
   isCustomRendererPlugin,
 } from "../../../utils/plugins/customPlugin";
 import { useAppStore } from "../../../store/useAppStore";
+import { localPolishText } from "../../../utils/request/aiCompletion";
 
 export interface PopupTransProps {
   isDockedRight: boolean;
+  isPolish?: boolean;
 }
 
 export interface PopupTransState {
@@ -257,12 +259,48 @@ const PopupTrans = (props: PopupTransProps) => {
   // 让回调始终调用最新一次渲染的 handleTrans
   const handleTransRef = useLatest(handleTrans);
 
+  const handlePolishRequest = async (text: string) => {
+    if (!text) return;
+    textAccumulator.current = "";
+    setState((prev) => ({
+      ...prev,
+      translatedText: "",
+      isFinishOutput: false,
+      isAiWaiting: true,
+    }));
+    try {
+      const result = await localPolishText(text);
+      setState((prev) => ({
+        ...prev,
+        translatedText: result,
+        isFinishOutput: true,
+        isAiWaiting: false,
+      }));
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        translatedText: "",
+        isFinishOutput: false,
+        isAiWaiting: false,
+      }));
+      toast.error(
+        t("Polish failed") +
+          ": " +
+          (err instanceof Error ? err.message : String(err))
+      );
+    }
+  };
+  const handlePolishRef = useLatest(handlePolishRequest);
+
   // componentDidMount: 初始化翻译服务并发起首次翻译
   useEffect(() => {
     const nextOriginalText = originalText.replace(/(\r\n|\n|\r)/gm, "");
     setState((prev) => ({ ...prev, originalText: nextOriginalText }));
-    (async () => {
-      if (!state.transService) {
+    if (props.isPolish) {
+      handlePolishRef.current(nextOriginalText);
+    } else {
+      (async () => {
+        if (!state.transService) {
         let pluginList = plugins.filter(
           (item) =>
             item.type === "translation" && !item.key.startsWith("official-ai-")
@@ -287,7 +325,8 @@ const PopupTrans = (props: PopupTransProps) => {
       }
 
       handleTransRef.current(nextOriginalText);
-    })();
+      })();
+    }
     return () => {
       if (updateInterval.current) {
         clearInterval(updateInterval.current);
@@ -309,7 +348,11 @@ const PopupTrans = (props: PopupTransProps) => {
         originalText: nextOriginalText,
         translatedText: "",
       }));
-      handleTransRef.current(nextOriginalText);
+      if (props.isPolish) {
+        handlePolishRef.current(nextOriginalText);
+      } else {
+        handleTransRef.current(nextOriginalText);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [originalText]);
@@ -562,6 +605,59 @@ const PopupTrans = (props: PopupTransProps) => {
     );
   };
 
-  return renderNoteEditor();
+  const renderPolishPanel = () => {
+    return (
+      <div className="trans-container polish-container">
+        <div
+          className="trans-box"
+          style={
+            props.isDockedRight
+              ? { flexDirection: "column", height: "100%" }
+              : undefined
+          }
+        >
+          <div
+            className="original-text-box"
+            style={
+              props.isDockedRight
+                ? {
+                    flex: 1,
+                    minHeight: 0,
+                    borderRight: "1px solid rgba(0,0,0,0.05)",
+                    borderBottom: "1px solid rgba(0,0,0,0.05)",
+                    borderBottomLeftRadius: 0,
+                    borderTopRightRadius: "7px",
+                  }
+                : undefined
+            }
+          >
+            <div className="original-text">{state.originalText}</div>
+          </div>
+          <div
+            className="trans-text-box"
+            style={props.isDockedRight ? { flex: 1, minHeight: 0 } : undefined}
+          >
+            <div className="trans-text">
+              {state.isAiWaiting && !state.translatedText ? (
+                <div className="dict-ai-answer-waiting">
+                  <span className="icon-loading popup-assistant-loading"></span>
+                  <span>{t("Thinking, please wait...")}</span>
+                </div>
+              ) : (
+                state.translatedText
+              )}
+              {state.isFinishOutput && (
+                <p className="dict-learn-more" style={{ color: "#f16464" }}>
+                  {t("Generated with AI")}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return props.isPolish ? renderPolishPanel() : renderNoteEditor();
 };
 export default PopupTrans;

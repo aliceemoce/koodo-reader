@@ -16,10 +16,12 @@ import {
 } from "../../../utils/common";
 import SwitchRow from "../../readerSettings/switchRow";
 import { useAppStore } from "../../../store/useAppStore";
+import { hasConfiguredAIModel } from "../../../utils/request/aiCompletion";
 
 export interface StudyLangDialogState {
   fullTranslationModeValue: string;
   fullTranslationTargetValue: string;
+  isFullTransUsePolish: boolean;
   isWordDefinition: boolean;
   wordDefinitionLang: string;
   currentChineseLevel: string;
@@ -30,11 +32,8 @@ export interface StudyLangDialogState {
 const StudyLangDialog = () => {
   const currentBook = useAppStore((s) => s.book.currentBook);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
-  const isAuthed = useAppStore((s) => s.manager.isAuthed);
   const renderBookFunc = useAppStore((s) => s.book.renderBookFunc);
   const handleStudyLangDialog = useAppStore((s) => s.handleStudyLangDialog);
-  const handleSetting = useAppStore((s) => s.handleSetting);
-  const handleSettingMode = useAppStore((s) => s.handleSettingMode);
   const { t } = useTranslation();
   const [state, setState] = useState<StudyLangDialogState>({
     fullTranslationModeValue: ConfigService.getAllListConfig(
@@ -46,6 +45,8 @@ const StudyLangDialog = () => {
       ConfigService.getReaderConfig("fullTranslationTarget") ||
       ConfigService.getReaderConfig("lang") ||
       "zhCN",
+    isFullTransUsePolish:
+      ConfigService.getReaderConfig("fullTransUsePolish") === "yes",
     isWordDefinition: ConfigService.getAllListConfig(
       "wordDefinitionBooks"
     ).includes(currentBook?.key),
@@ -136,14 +137,6 @@ const StudyLangDialog = () => {
       );
       ConfigService.setReaderConfig("fullTranslationMode", "no");
     } else {
-      if (!isAuthed) {
-        mergeState({ fullTranslationModeValue: "no" });
-        toast(t("Please upgrade to Pro to use this feature"));
-        handleSetting(true);
-        handleSettingMode("account");
-        ConfigService.setReaderConfig("fullTranslationMode", "no");
-        return;
-      }
       // 仅译文模式与生词释义互斥，开启仅译文时自动关闭生词释义
       if (value === "target" && stateRef.current.isWordDefinition) {
         ConfigService.deleteListConfig(
@@ -162,15 +155,21 @@ const StudyLangDialog = () => {
     renderBookFunc();
   };
 
+  const handleFullTransUsePolishToggle = () => {
+    const next = !stateRef.current.isFullTransUsePolish;
+    if (next && !hasConfiguredAIModel("aiPolishModel")) {
+      toast.error(t("Please configure the AI polish model first"));
+      return;
+    }
+    mergeState({ isFullTransUsePolish: next });
+    ConfigService.setReaderConfig("fullTransUsePolish", next ? "yes" : "no");
+    toast.success(t("Change successful"));
+    renderBookFunc();
+  };
+
   const handleWordDefinitionToggle = async () => {
     const next = !stateRef.current.isWordDefinition;
     if (next) {
-      if (!isAuthed) {
-        toast(t("Please upgrade to Pro to use this feature"));
-        handleSetting(true);
-        handleSettingMode("account");
-        return;
-      }
       if (ConfigService.getReaderConfig("isBionic") === "yes") {
         toast.error(
           t(
@@ -315,7 +314,6 @@ const StudyLangDialog = () => {
         <div className="setting-dialog-new-title scale-page-preset-row">
           <span>
             <Trans>Full text translation</Trans>
-            <span style={{ fontSize: "13px", color: "#f16464" }}> (Pro)</span>
           </span>
           <select
             className="lang-setting-dropdown"
@@ -368,16 +366,16 @@ const StudyLangDialog = () => {
             </select>
           </div>
         )}
+        {(state.fullTranslationModeValue === "both" ||
+          state.fullTranslationModeValue === "target") && (
+          <SwitchRow
+            title={<Trans>Whole-page polish</Trans>}
+            isEnabled={state.isFullTransUsePolish}
+            onClick={handleFullTransUsePolishToggle}
+          />
+        )}
         <SwitchRow
-          title={
-            <>
-              <Trans>Enable word definitions</Trans>
-              <span style={{ fontSize: "13px", color: "#f16464" }}>
-                {" "}
-                (Pro)
-              </span>
-            </>
-          }
+          title={<Trans>Enable word definitions</Trans>}
           isEnabled={state.isWordDefinition}
           onClick={handleWordDefinitionToggle}
         />

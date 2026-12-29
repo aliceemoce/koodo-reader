@@ -15,6 +15,7 @@ import {
   KookitConfig,
 } from "../../../assets/lib/kookit-extra-browser.min";
 import { useAppStore } from "../../../store/useAppStore";
+import { getDefaultPromptForType } from "../../../constants/aiPrompts";
 
 export interface AIModelConfig extends AICustomRequestParams {
   endpoint: string;
@@ -42,9 +43,11 @@ export interface SettingInfoState {
   aiTranslateModel: string;
   aiDictModel: string;
   aiAssistanceModel: string;
+  aiPolishModel: string;
   aiTranslatePrompt: string;
   aiDictPrompt: string;
   aiAssistancePrompt: string;
+  aiPolishPrompt: string;
   isCustomAIRequestParams: boolean;
   customAIRequestParams: string;
 }
@@ -70,11 +73,13 @@ const AISetting = () => {
     aiDictModel: ConfigService.getReaderConfig("aiDictModel") || "",
     aiAssistanceModel:
       ConfigService.getReaderConfig("aiAssistanceModel") || "",
+    aiPolishModel: ConfigService.getReaderConfig("aiPolishModel") || "",
     aiTranslatePrompt:
       ConfigService.getReaderConfig("aiTranslatePrompt") || "",
     aiDictPrompt: ConfigService.getReaderConfig("aiDictPrompt") || "",
     aiAssistancePrompt:
       ConfigService.getReaderConfig("aiAssistancePrompt") || "",
+    aiPolishPrompt: ConfigService.getReaderConfig("aiPolishPrompt") || "",
     isCustomAIRequestParams: false,
     customAIRequestParams: "",
   }));
@@ -375,6 +380,10 @@ const AISetting = () => {
         updateState({ aiAssistanceModel: "" });
         ConfigService.setReaderConfig("aiAssistanceModel", "");
       }
+      if (stateRef.current.aiPolishModel === key) {
+        updateState({ aiPolishModel: "" });
+        ConfigService.setReaderConfig("aiPolishModel", "");
+      }
       toast.success(t("Deletion successful"));
     } catch (e: any) {
       toast.error(t("Deletion failed") + ": " + e.message);
@@ -414,11 +423,12 @@ const AISetting = () => {
   };
 
   const handleEditPrompt = async (
-    type: "aiTranslate" | "aiDict" | "aiAssistance"
+    type: "aiTranslate" | "aiDict" | "aiAssistance" | "aiPolish"
   ) => {
     const configKey = type + "Prompt";
     const currentValue =
-      (stateRef.current as any)[configKey] || KookitConfig.DefaultPrompts[type];
+      (stateRef.current as any)[configKey] ||
+      getDefaultPromptForType(type, KookitConfig.DefaultPrompts);
     const result = await vexTextareaAsync(
       t("Edit prompt"),
       currentValue
@@ -842,6 +852,43 @@ const AISetting = () => {
             const val = e.target.value;
             updateState({ aiAssistanceModel: val });
             ConfigService.setReaderConfig("aiAssistanceModel", val);
+            toast.success(t("Change successful"));
+            handleFetchPlugins();
+          }}
+        >
+          <option value="" className="lang-setting-option">
+            {t("Please select")}
+          </option>
+          {aiModels.map((item) => (
+            <option
+              key={item.key}
+              value={item.key}
+              className="lang-setting-option"
+            >
+              {item.displayName}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="setting-dialog-new-title">
+        <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+          <Trans>AI polish model</Trans>
+          <span
+            className="change-location-button"
+            style={{ fontSize: "12px" }}
+            onClick={() => handleEditPrompt("aiPolish")}
+          >
+            <Trans>Edit prompt</Trans>
+          </span>
+        </span>
+        <select
+          className="lang-setting-dropdown"
+          value={state.aiPolishModel}
+          onChange={(e) => {
+            const val = e.target.value;
+            updateState({ aiPolishModel: val });
+            ConfigService.setReaderConfig("aiPolishModel", val);
             toast.success(t("Change successful"));
             handleFetchPlugins();
           }}

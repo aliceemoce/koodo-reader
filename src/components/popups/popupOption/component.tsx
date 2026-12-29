@@ -99,6 +99,13 @@ const PopupOption = (props: PopupOptionProps) => {
     );
     handleOpenMenu(true);
   };
+  const handlePolish = () => {
+    const text = getSelection(currentBook);
+    if (!text) return;
+    handleMenuMode("polish");
+    handleOriginalText(text);
+    handleOpenMenu(true);
+  };
   const handleDigest = async () => {
     await createHighlight({
       currentBook: currentBook,
@@ -262,6 +269,9 @@ const PopupOption = (props: PopupOptionProps) => {
         break;
       case "assistant":
         handleAssistant();
+        break;
+      case "polish":
+        handlePolish();
         break;
       default:
         break;

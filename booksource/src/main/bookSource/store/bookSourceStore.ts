@@ -262,10 +262,8 @@ export function saveBookSources(sources: BookSourceRecord[]): {
   const run = database.transaction(() => {
     for (const source of sources) {
       try {
-        if (!source?.bookSourceUrl || !source?.bookSourceName) {
-          failed += 1;
-          continue;
-        }
+        // 对齐 Legado：bookSourceUrl/bookSourceName 允许原样为空串（手机备份含 1 条空占位源），
+        // 不再按非空校验拒绝，确保 8923 条导入不丢源。
         const exists = existingOrders.has(source.bookSourceUrl);
         let customOrder = source.customOrder;
         if (!exists) {

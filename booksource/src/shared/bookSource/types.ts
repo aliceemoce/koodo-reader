@@ -386,11 +386,11 @@ export function isTextBookSource(source: BookSourceRecord): boolean {
 export function normalizeBookSource(raw: unknown): BookSourceRecord | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
-  // 对齐 Legado：bookSourceUrl / bookSourceName 按原值保存，不做 trim。
-  // 手机书源中确有以空白结尾的地址，trim 后会和另一条源撞主键导致丢源（9000 级导入实测 8923→8879）。
+  // 对齐 Legado：原样保留字段，不做 trim、不拒绝空串。
+  // 手机备份 8923 条中确有一条 bookSourceUrl/bookSourceName 均为空串的占位源（enabled=1），
+  // Legado 会把它写入数据库并在搜索时记一次失败；拒绝它会少 1 条（8923→8922）。
   const url = typeof o.bookSourceUrl === "string" ? o.bookSourceUrl : "";
   const name = typeof o.bookSourceName === "string" ? o.bookSourceName : "";
-  if (!url.trim() || !name.trim()) return null;
   // Legado 书源类型：0 文本 / 1 音频 / 2 漫画 / 3 其他。全部保留入库，
   // 搜索源集合对齐 Legado allEnabled（不按类型提前丢弃）。
   const type =

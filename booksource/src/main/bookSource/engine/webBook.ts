@@ -46,7 +46,7 @@ import {
 } from "./analyzeUrl";
 import { createJsExtensionHost } from "./jsExtensions";
 import { evalJsAsync } from "./rhinoRuntime";
-import { runLoginCheckJs, awaitLoginForSearchPage, isVerificationCancelled } from "./loginCheck";
+import { runLoginCheckJs, isVerificationCancelled } from "./loginCheck";
 import { ensureBookSourceJsLib } from "./sharedJsScope";
 import { appendBookSourceErrorLog } from "./bookSourceErrorLog";
 import { timeFormat } from "./legadoJavaApi";
@@ -459,8 +459,9 @@ export async function searchBook(
     if (source.loginCheckJs?.trim()) {
       res = await fetchWithLoginCheck(analyzeUrl, source, key, logs);
     } else {
+      // 对齐 Legado WebBook.checkLogin：无 loginCheckJs 时只发请求，不做 loginUrl 登录页启发式弹窗。
+      // 此前的启发式会让 3000+ 源批量搜索为起点/真白萌等源弹出一排登录窗口并阻塞搜索。
       res = await analyzeUrl.getStrResponse();
-      res = await awaitLoginForSearchPage(source, res, analyzeUrl, logs);
     }
   } catch (e) {
     if (isVerificationCancelled(e)) {

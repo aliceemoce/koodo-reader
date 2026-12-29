@@ -61,6 +61,15 @@ export class VerificationCancelledError extends Error {
   }
 }
 
+/**
+ * 批量搜索（>30 个启用源）对齐 Legado SearchModel allowWebView = !largeSourcePool：
+ * 不弹登录/验证/验证码窗口，所有验证请求立即按取消处理，避免 3000+ 源批量搜索被弹窗阻塞。
+ */
+let interactiveVerificationEnabled = true;
+export function setInteractiveVerificationEnabled(enabled: boolean): void {
+  interactiveVerificationEnabled = enabled;
+}
+
 type Pending = {
   resolve: (body: string) => void;
   reject: (err: Error) => void;
@@ -632,6 +641,11 @@ export function getVerificationResult(
     host?: JsExtensionHost;
   } = {},
 ): Promise<string> {
+  if (!interactiveVerificationEnabled) {
+    return Promise.reject(
+      new VerificationCancelledError("批量搜索不弹出登录/验证窗口")
+    );
+  }
   clearVerificationResult(sourceKey);
   const refetch = options.refetchAfterSuccess !== false;
 
@@ -773,6 +787,7 @@ export function getVerificationCodeResult(
     host?: JsExtensionHost;
   } = {},
 ): Promise<string> {
+  if (!interactiveVerificationEnabled) return Promise.resolve("");
   clearVerificationResult(sourceKey);
   return new Promise((resolve, reject) => {
     captchaPending.set(sourceKey, { resolve, reject });

@@ -37,6 +37,7 @@ import {
   searchBook,
 } from "./main/bookSource/engine/webBook";
 import { getChapterContentWithCache } from "./main/bookSource/engine/getChapterContentWithCache";
+import { setInteractiveVerificationEnabled } from "./main/bookSource/engine/sourceVerification";
 
 export type NetworkBookMeta = {
   key: string;
@@ -390,6 +391,9 @@ async function searchAll(
     }
   };
 
+  // 对齐 Legado SearchModel：大源池（>30 个启用源）设置 allowWebView = false，
+  // 批量搜索期间禁止一切登录/验证/验证码交互弹窗；小源池仍允许手动验证。
+  setInteractiveVerificationEnabled(sources.length <= 30);
   try {
     await mapLimit(
       sources,
@@ -409,10 +413,20 @@ async function searchAll(
           if (signal.cancelled) return;
           let filtered = found;
           if (precisionSearch) {
-            filtered = found.filter(
+            filtered = filtered.filter(
               (item) => searchMatchTier(item.name, item.author, key) !== "other"
             );
           }
+          // 对齐 Legado WebBook.analyzeBookList 末尾 distinctByBookUrl：
+          // 同一书源内按 bookUrl 去重（ColorTxt 原逻辑按 name::author 去重，会保留同 URL 多条）。
+          const seenBookUrls = new Set<string>();
+          filtered = filtered.filter((item) => {
+            const bookUrl = item.bookUrl || "";
+            if (!bookUrl) return true;
+            if (seenBookUrls.has(bookUrl)) return false;
+            seenBookUrls.add(bookUrl);
+            return true;
+          });
           stats[index] = {
             url: source.bookSourceUrl,
             name: source.bookSourceName,
@@ -441,6 +455,7 @@ async function searchAll(
       () => signal.cancelled
     );
   } finally {
+    setInteractiveVerificationEnabled(true);
     searchSignals.delete(searchId);
   }
 

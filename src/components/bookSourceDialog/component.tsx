@@ -25,8 +25,14 @@ import "./index.css";
 const SOURCE_PAGE_SIZE = 200;
 const RESULT_PAGE_SIZE = 200;
 
-const BookSourceDialog = () => {
+export interface BookSourceDialogProps {
+  variant?: "dialog" | "page";
+}
+
+const BookSourceDialog = ({ variant = "dialog" }: BookSourceDialogProps) => {
   const [isOpen, setIsOpen] = useState(false);
+  const isDialog = variant === "dialog";
+  const isActive = isDialog ? isOpen : true;
   const [sources, setSources] = useState<BookSourceItem[]>([]);
   const [sourceText, setSourceText] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
@@ -60,10 +66,10 @@ const BookSourceDialog = () => {
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
+    if (isActive) {
       void reloadSources();
     }
-  }, [isOpen, reloadSources]);
+  }, [isActive, reloadSources]);
 
   useEffect(() => {
     const unsubscribe = onNetworkSearchProgress((item) => {
@@ -337,7 +343,7 @@ const BookSourceDialog = () => {
   const visibleResults = results.slice(0, resultLimit);
   const themeColor = ConfigService.getReaderConfig("themeColor") || "#3b82f6";
 
-  if (!isOpen) {
+  if (isDialog && !isOpen) {
     return (
       <div
         className="book-source-entry"
@@ -351,19 +357,22 @@ const BookSourceDialog = () => {
     );
   }
 
-  return (
-    <div
-      className="book-source-mask"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeDialog();
-      }}
-    >
-      <div className="book-source-dialog" onMouseDown={(e) => e.stopPropagation()}>
+  const content = (
+      <div
+        className={
+          isDialog
+            ? "book-source-dialog"
+            : "book-source-dialog book-source-page"
+        }
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <div className="book-source-header">
           <span>网络书源（开源阅读书源）</span>
-          <span className="book-source-close" onClick={closeDialog}>
-            ×
-          </span>
+          {isDialog ? (
+            <span className="book-source-close" onClick={closeDialog}>
+              ×
+            </span>
+          ) : null}
         </div>
         <div className="book-source-body">
           <div className="book-source-section">
@@ -629,6 +638,18 @@ const BookSourceDialog = () => {
           </div>
         </div>
       </div>
+  );
+  if (!isDialog) {
+    return content;
+  }
+  return (
+    <div
+      className="book-source-mask"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) closeDialog();
+      }}
+    >
+      {content}
     </div>
   );
 };

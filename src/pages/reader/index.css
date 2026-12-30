@@ -188,3 +188,10 @@
     display: none !important;
   }
 }
+
+.navigation-panel-container.reader-keyword-search-container {
+  width: 460px;
+}
+.navigation-panel-container.reader-keyword-search-container .navigation-panel {
+  width: 100%;
+}

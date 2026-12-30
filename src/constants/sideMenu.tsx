@@ -9,6 +9,16 @@ export const sideMenu = [
     icon: "heart",
     mode: "favorite",
   },
+  {
+    name: "Keyword Search",
+    icon: "search",
+    mode: "keyword-search",
+  },
+  {
+    name: "Book Sources",
+    icon: "cloud",
+    mode: "book-source",
+  },
 
   {
     name: "Notes",

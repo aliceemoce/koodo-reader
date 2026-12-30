@@ -18,6 +18,8 @@ import {
   READING_PANEL_TOGGLE_EVENT,
 } from "../../../utils/reader/mouseEvent";
 import { useAppStore } from "../../../store/useAppStore";
+import { useKeywordSearchStore } from "../../../store/keywordSearchStore";
+import KeywordSearchDialog from "../../../components/keywordSearchDialog";
 
 export interface NavigationPanelProps {
   totalDuration: number;
@@ -104,13 +106,23 @@ const NavigationPanel = (props: NavigationPanelProps) => {
   const handleFetchBookmarks = useAppStore((s) => s.handleFetchBookmarks);
   const handleSearch = useAppStore((s) => s.handleSearch);
   const handleNavLock = useAppStore((s) => s.handleNavLock);
+  const setReaderPinned = useKeywordSearchStore((s) => s.setReaderPinned);
+  const setReaderGlobalSearchOpen = useKeywordSearchStore(
+    (s) => s.setReaderGlobalSearchOpen
+  );
   const highlightUtilRef = useRef<any>(null);
   if (!highlightUtilRef.current) {
     highlightUtilRef.current = new HighlightUtil(ConfigService);
   }
 
+  const openGlobalSearchFromUrl =
+    /[?&]keywordSearch=1(?:&|$)/.test(window.location.hash || "");
   const [state, setState] = useState<NavigationPanelState>({
-    currentTab: "contents",
+    currentTab:
+      openGlobalSearchFromUrl ||
+      useKeywordSearchStore.getState().readerGlobalSearchOpen
+        ? "global-search"
+        : "contents",
     searchState: "",
     searchList: null,
     cover: "",
@@ -118,6 +130,14 @@ const NavigationPanel = (props: NavigationPanelProps) => {
     activeSearchKey: null,
     collapsedChapters: new Set<number>(),
   });
+
+  useEffect(() => {
+    if (openGlobalSearchFromUrl) {
+      setReaderPinned(true);
+      setReaderGlobalSearchOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const resetSearchState = () => {
     setState((prev) => ({
@@ -135,9 +155,14 @@ const NavigationPanel = (props: NavigationPanelProps) => {
     }
     if (searchState) {
       handleSearch(true);
+      setReaderPinned(true);
+      setReaderGlobalSearchOpen(false);
     } else {
       if (ConfigService.getReaderConfig("isNavLocked") !== "yes") {
         handleSearch(false);
+      }
+      if (!useKeywordSearchStore.getState().readerGlobalSearchOpen) {
+        setReaderPinned(false);
       }
     }
   };
@@ -180,6 +205,31 @@ const NavigationPanel = (props: NavigationPanelProps) => {
 
   const handleChangeTab = (currentTab: string) => {
     setState((prev) => ({ ...prev, currentTab }));
+    if (currentTab === "global-search") {
+      setReaderPinned(true);
+      setReaderGlobalSearchOpen(true);
+      if (state.searchState) {
+        handleNavSearchState("");
+        handleSearch(false);
+        resetSearchState();
+      }
+    } else if (state.currentTab === "global-search") {
+      setReaderGlobalSearchOpen(false);
+      if (!state.searchState) {
+        setReaderPinned(false);
+      }
+    }
+  };
+
+  const closeGlobalSearch = () => {
+    setReaderGlobalSearchOpen(false);
+    setReaderPinned(false);
+    setState((prev) => ({ ...prev, currentTab: "contents" }));
+    window.dispatchEvent(
+      new CustomEvent(READING_PANEL_TOGGLE_EVENT, {
+        detail: { position: "left", force: true },
+      })
+    );
   };
 
   const handleNavTabToggle = (event: Event) => {
@@ -343,7 +393,11 @@ const NavigationPanel = (props: NavigationPanelProps) => {
   };
   return (
     <div
-      className="navigation-panel"
+      className={
+        state.currentTab === "global-search"
+          ? "navigation-panel navigation-panel-global-search"
+          : "navigation-panel"
+      }
       style={{
         backgroundColor: isNavLocked ? backgroundColor : "",
         color: isNavLocked
@@ -357,7 +411,11 @@ const NavigationPanel = (props: NavigationPanelProps) => {
         }
       }}
     >
-      {state.searchState ? (
+      {state.currentTab === "global-search" ? (
+        <div className="navigation-global-search-wrap">
+          <KeywordSearchDialog variant="reader" onClose={closeGlobalSearch} />
+        </div>
+      ) : state.searchState ? (
         <>
           <div
             className="nav-close-icon"
@@ -375,7 +433,7 @@ const NavigationPanel = (props: NavigationPanelProps) => {
               className="navigation-search-title"
               style={{ height: "20px", margin: "0px 25px 13px" }}
             >
-              <Trans>Search in the Book</Trans>
+              <Trans>Search in This Book</Trans>
             </div>
             <SearchBox {...(searchProps as any)} />
           </div>
@@ -430,6 +488,13 @@ const NavigationPanel = (props: NavigationPanelProps) => {
             </span>
             <div className="navigation-search-box">
               <SearchBox {...(searchProps as any)} />
+              <button
+                type="button"
+                className="nav-global-search-entry"
+                onClick={() => handleChangeTab("global-search")}
+              >
+                全书搜索
+              </button>
             </div>
 
             <div className="navigation-navigation">

@@ -46,6 +46,7 @@ import {
 } from "../../utils/common";
 import { getOuterDoc } from "../../utils/reader/docUtil";
 import { useAppStore } from "../../store/useAppStore";
+import { useKeywordSearchStore } from "../../store/keywordSearchStore";
 
 const QUICK_BUTTON_EDGE_DISTANCE = 40;
 
@@ -159,9 +160,17 @@ const Reader = () => {
     handleBackgroundColor,
   };
   const propsRef = useLatest(currentProps);
+  const readerKeywordSearchOpen = useKeywordSearchStore(
+    (s) => s.readerGlobalSearchOpen
+  );
+  const openKeywordSearchFromUrl =
+    /[?&]keywordSearch=1(?:&|$)/.test(window.location.hash || "");
   const [state, setState] = useState<ReaderState>({
     hoverPanel: "",
-    isOpenLeftPanel: isNavLocked,
+    isOpenLeftPanel:
+      isNavLocked ||
+      openKeywordSearchFromUrl ||
+      useKeywordSearchStore.getState().readerPinned,
     isOpenRightPanel: isSettingLocked,
     totalDuration: 0,
     currentDuration: 0,
@@ -173,6 +182,13 @@ const Reader = () => {
   const stateRef = useLatest(state);
   const updateState = (patch: Partial<ReaderState>) =>
     setState((prev) => ({ ...prev, ...patch }));
+  useEffect(() => {
+    return () => {
+      const keywordSearch = useKeywordSearchStore.getState();
+      keywordSearch.setReaderPinned(false);
+      keywordSearch.setReaderGlobalSearchOpen(false);
+    };
+  }, []);
   const messageTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const tickTimerRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const autoShowTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -306,7 +322,8 @@ const Reader = () => {
       case "left":
         if (
           propsRef.current.isNavLocked ||
-          ConfigService.getReaderConfig("isTempLocked") === "yes"
+          ConfigService.getReaderConfig("isTempLocked") === "yes" ||
+          useKeywordSearchStore.getState().readerPinned
         ) {
           break;
         } else {
@@ -318,12 +335,18 @@ const Reader = () => {
     }
   };
   const handleReadingPanelToggle = (event: Event) => {
-    const position = (event as CustomEvent<{ position: string }>).detail
-      ?.position;
+    const detail = (
+      event as CustomEvent<{ position: string; force?: boolean }>
+    ).detail;
+    const position = detail?.position;
     if (!PANEL_POSITIONS.includes(position as PanelPosition)) return;
     const stateKey = PANEL_OPEN_STATE[position as PanelPosition];
     if (stateRef.current[stateKey]) {
-      handleLeaveReader(position);
+      if (position === "left" && detail?.force) {
+        updateState({ isOpenLeftPanel: false });
+      } else {
+        handleLeaveReader(position);
+      }
     } else {
       handleEnterReader(position);
     }
@@ -817,7 +840,11 @@ const Reader = () => {
         <SettingPanel />
       </div>
       <div
-        className="navigation-panel-container"
+        className={
+          readerKeywordSearchOpen
+            ? "navigation-panel-container reader-keyword-search-container"
+            : "navigation-panel-container"
+        }
         onMouseEnter={() => {
           cancelLeaveReader("left");
         }}
@@ -828,7 +855,9 @@ const Reader = () => {
           state.isOpenLeftPanel
             ? {}
             : {
-                transform: "translateX(-309px)",
+                transform: `translateX(-${
+                  readerKeywordSearchOpen ? 470 : 309
+                }px)`,
               }
         }
       >

@@ -161,7 +161,7 @@ const SearchBox = (props: SearchBoxProps) => {
         }}
         placeholder={
           props.isNavSearch || props.mode === "nav"
-            ? t("Search in the Book")
+            ? t("Search in This Book")
             : tabMode === "note"
               ? t("Search my notes")
               : tabMode === "highlight"

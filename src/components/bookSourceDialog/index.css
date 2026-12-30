@@ -218,3 +218,25 @@
   margin-top: 8px;
   white-space: pre-wrap;
 }
+.book-source-page-container {
+  position: absolute;
+  top: 80px;
+  left: 220px;
+  width: calc(100% - 240px);
+  height: calc(100% - 125px);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.book-source-dialog.book-source-page {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+.book-source-dialog.book-source-page .book-source-body {
+  flex: 1;
+  min-height: 0;
+}

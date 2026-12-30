@@ -4,7 +4,6 @@ import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import BookUtil from "../../utils/file/bookUtil";
 import {
   KeywordBookHit,
-  KeywordMatchMode,
   KeywordSearchBook,
   KeywordSearchProgress,
   KeywordSearchResultPayload,
@@ -22,11 +21,13 @@ import {
   deleteSavedKeywordSearch,
   listSavedKeywordSearches,
   saveKeywordSearch,
+  saveKeywordSearchSession,
 } from "../../utils/keywordSearch/storage";
 import {
   extractKeywordsWithAI,
   summarizeSearchResultsWithAI,
 } from "../../utils/keywordSearch/ai";
+import { useKeywordSearchStore } from "../../store/keywordSearchStore";
 import "./index.css";
 
 const escapeRegExp = (value: string): string =>
@@ -66,29 +67,66 @@ const formatTime = (timestamp: number) => {
   }
 };
 
-const KeywordSearchDialog = () => {
+export interface KeywordSearchDialogProps {
+  variant?: "dialog" | "page" | "reader";
+  onClose?: () => void;
+}
+
+const KeywordSearchDialog = ({
+  variant = "dialog",
+  onClose,
+}: KeywordSearchDialogProps) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [matchMode, setMatchMode] = useState<KeywordMatchMode>("all");
+  const query = useKeywordSearchStore((s) => s.query);
+  const setQuery = useKeywordSearchStore((s) => s.setQuery);
+  const matchMode = useKeywordSearchStore((s) => s.matchMode);
+  const setMatchMode = useKeywordSearchStore((s) => s.setMatchMode);
+  const activeResult = useKeywordSearchStore((s) => s.activeResult);
+  const setActiveResult = useKeywordSearchStore((s) => s.setActiveResult);
+  const tab = useKeywordSearchStore((s) => s.tab);
+  const setTab = useKeywordSearchStore((s) => s.setTab);
+  const resultView = useKeywordSearchStore((s) => s.resultView);
+  const setResultView = useKeywordSearchStore((s) => s.setResultView);
+  const aiSummary = useKeywordSearchStore((s) => s.aiSummary);
+  const setAiSummary = useKeywordSearchStore((s) => s.setAiSummary);
+  const setScrollTop = useKeywordSearchStore((s) => s.setScrollTop);
+  const setReaderPinned = useKeywordSearchStore((s) => s.setReaderPinned);
+  const setReaderGlobalSearchOpen = useKeywordSearchStore(
+    (s) => s.setReaderGlobalSearchOpen
+  );
+  const resetForNewSearch = useKeywordSearchStore((s) => s.resetForNewSearch);
   const [searching, setSearching] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<KeywordSearchProgress | null>(null);
-  const [activeResult, setActiveResult] =
-    useState<KeywordSearchResultPayload | null>(null);
-  const [tab, setTab] = useState<"results" | "saved">("results");
-  const [resultView, setResultView] = useState<"cards" | "matrix">("cards");
   const [savedSearches, setSavedSearches] = useState<SavedKeywordSearch[]>([]);
   const [savedLoading, setSavedLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [aiKeywordLoading, setAiKeywordLoading] = useState(false);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
-  const [aiSummary, setAiSummary] = useState("");
   const [clearingIndex, setClearingIndex] = useState(false);
   const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const booksRef = useRef<KeywordSearchBook[]>([]);
+  const sessionTimerRef = useRef<number | null>(null);
 
+  const isDialog = variant === "dialog";
+  const isActive = isDialog ? isOpen : true;
   const themeColor = ConfigService.getReaderConfig("themeColor") || "#3b82f6";
+
+  const persistSession = useCallback(() => {
+    const snapshot = useKeywordSearchStore.getState();
+    if (!snapshot.sessionHydrated) return;
+    void saveKeywordSearchSession({
+      query: snapshot.query,
+      matchMode: snapshot.matchMode,
+      activeResult: snapshot.activeResult,
+      tab: snapshot.tab,
+      resultView: snapshot.resultView,
+      aiSummary: snapshot.aiSummary,
+      scrollTop: snapshot.scrollTop,
+    });
+  }, []);
 
   const refreshSavedSearches = useCallback(async () => {
     setSavedLoading(true);
@@ -104,14 +142,57 @@ const KeywordSearchDialog = () => {
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
-    void refreshSavedSearches();
-    const timer = setTimeout(() => inputRef.current?.focus(), 60);
-    return () => clearTimeout(timer);
-  }, [isOpen, refreshSavedSearches]);
+    void useKeywordSearchStore.getState().hydrateSession();
+  }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    const timer = window.setTimeout(persistSession, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    query,
+    matchMode,
+    activeResult,
+    tab,
+    resultView,
+    aiSummary,
+    persistSession,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (sessionTimerRef.current) {
+        window.clearTimeout(sessionTimerRef.current);
+        sessionTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) return;
+    void refreshSavedSearches();
+    if (!isDialog) return;
+    const timer = setTimeout(() => inputRef.current?.focus(), 60);
+    return () => clearTimeout(timer);
+  }, [isActive, isDialog, refreshSavedSearches]);
+
+  useEffect(() => {
+    if (!isActive || tab !== "results" || !activeResult) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop = useKeywordSearchStore.getState().scrollTop;
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isActive, activeResult, tab, resultView]);
+
+  useEffect(() => {
+    return () => {
+      cancelRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDialog || !isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         if (searching) {
@@ -124,7 +205,7 @@ const KeywordSearchDialog = () => {
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, searching]);
+  }, [isDialog, isOpen, searching]);
 
   const closeDialog = () => {
     if (searching) {
@@ -132,7 +213,11 @@ const KeywordSearchDialog = () => {
       setStopping(true);
       return;
     }
-    setIsOpen(false);
+    if (isDialog) {
+      setIsOpen(false);
+    } else {
+      onClose?.();
+    }
   };
 
   const handleSearch = async () => {
@@ -147,9 +232,7 @@ const KeywordSearchDialog = () => {
       inputRef.current?.focus();
       return;
     }
-    setTab("results");
-    setActiveResult(null);
-    setAiSummary("");
+    resetForNewSearch();
     setProgress(null);
     setSearching(true);
     setStopping(false);
@@ -272,6 +355,7 @@ const KeywordSearchDialog = () => {
     setMatchMode(item.matchMode);
     setActiveResult(payload);
     setAiSummary("");
+    setScrollTop(0);
     setProgress(null);
     setTab("results");
   };
@@ -287,8 +371,13 @@ const KeywordSearchDialog = () => {
         toast.error("书架中找不到这本书");
         return;
       }
-      setIsOpen(false);
-      await BookUtil.redirectBook(book as any);
+      if (isDialog) {
+        setIsOpen(false);
+      }
+      setReaderPinned(true);
+      setReaderGlobalSearchOpen(true);
+      persistSession();
+      await BookUtil.redirectBook(book as any, { openKeywordSearch: true });
     } catch (error) {
       console.error("打开书籍失败:", error);
       toast.error("打开书籍失败");
@@ -309,7 +398,7 @@ const KeywordSearchDialog = () => {
     }
   };
 
-  if (!isOpen) {
+  if (isDialog && !isOpen) {
     return (
       <div
         className="keyword-search-entry"
@@ -334,17 +423,16 @@ const KeywordSearchDialog = () => {
         .join("、")
     : "";
 
-  return (
-    <div
-      className="keyword-search-mask"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeDialog();
-      }}
-    >
+  const containerClass = isDialog
+    ? "keyword-search-dialog"
+    : variant === "page"
+      ? "keyword-search-dialog keyword-search-page"
+      : "keyword-search-dialog keyword-search-reader-panel";
+  const content = (
       <div
-        className="keyword-search-dialog"
-        role="dialog"
-        aria-modal="true"
+        className={containerClass}
+        role={isDialog ? "dialog" : "region"}
+        aria-modal={isDialog ? true : undefined}
         aria-label="全书关键词搜索"
         style={{ "--kw-accent": themeColor } as React.CSSProperties}
         onMouseDown={(event) => event.stopPropagation()}
@@ -356,14 +444,16 @@ const KeywordSearchDialog = () => {
               搜索书架所有书籍正文，查看命中书籍、命中次数与上下文
             </div>
           </div>
-          <button
-            type="button"
-            className="keyword-search-close"
-            aria-label="关闭"
-            onClick={closeDialog}
-          >
-            ×
-          </button>
+          {isDialog || variant === "reader" ? (
+            <button
+              type="button"
+              className="keyword-search-close"
+              aria-label="关闭"
+              onClick={closeDialog}
+            >
+              ×
+            </button>
+          ) : null}
         </div>
 
         <div className="keyword-search-panel">
@@ -467,7 +557,19 @@ const KeywordSearchDialog = () => {
           </button>
         </div>
 
-        <div className="keyword-search-body">
+        <div
+          className="keyword-search-body"
+          ref={bodyRef}
+          onScroll={(event) => {
+            if (variant === "page" || variant === "dialog" || variant === "reader") {
+              setScrollTop(event.currentTarget.scrollTop);
+              if (sessionTimerRef.current) {
+                window.clearTimeout(sessionTimerRef.current);
+              }
+              sessionTimerRef.current = window.setTimeout(persistSession, 250);
+            }
+          }}
+        >
           {tab === "saved" ? (
             <div className="keyword-search-saved-list">
               {savedLoading && savedSearches.length === 0 ? (
@@ -795,6 +897,18 @@ const KeywordSearchDialog = () => {
           网络书、漫画、扫描版 PDF 等没有本地正文的书籍会在搜索时跳过并计入统计；文件夹批量导入沿用原导入弹窗。
         </div>
       </div>
+  );
+  if (!isDialog) {
+    return content;
+  }
+  return (
+    <div
+      className="keyword-search-mask"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) closeDialog();
+      }}
+    >
+      {content}
     </div>
   );
 };

@@ -259,3 +259,33 @@
   border-left: 3px solid var(--color-theme-color, #0179ca);
   padding-left: 5px;
 }
+
+.navigation-global-search-wrap {
+  width: 100%;
+  height: 100%;
+}
+.navigation-panel-global-search {
+  width: 100% !important;
+  background: #ffffff;
+}
+.navigation-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nav-global-search-entry {
+  height: 35px;
+  padding: 0 8px;
+  border: 1px solid var(--theme-color, #3b82f6);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--theme-color, #3b82f6);
+  font-size: 12px;
+  line-height: 33px;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.nav-global-search-entry:hover {
+  filter: brightness(0.96);
+}

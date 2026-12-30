@@ -239,12 +239,18 @@ class BookUtil {
       );
     });
   }
-  static async redirectBook(book: BookModel) {
+  static async redirectBook(
+    book: BookModel,
+    options?: { openKeywordSearch?: boolean }
+  ) {
+    const keywordSearchParam = options?.openKeywordSearch
+      ? "&keywordSearch=1"
+      : "";
     // 网络书：不落本地书籍文件，直接进入网络书阅读页（正文按章向书源实时拉取）
     if (book.format === "NETWORK") {
       const networkUrl = `${window.location.href.split("#")[0]}#/network/${
         book.key
-      }?title=${encodeURIComponent(book.name)}&file=${book.key}`;
+      }?title=${encodeURIComponent(book.name)}&file=${book.key}${keywordSearchParam}`;
       if (isElectron) {
         const markdownSyncConfig = ConfigService.getObjectConfig(
           "markdownSyncConfig",
@@ -389,7 +395,7 @@ class BookUtil {
         window.electronAPI.invoke("new-tab", {
           url: `${window.location.href.split("#")[0]}#/${ref}/${
             book.key
-          }?title=${book.name}&file=${book.key}`,
+          }?title=${book.name}&file=${book.key}${keywordSearchParam}`,
           storagePath: getStorageLocation(),
           markdownSyncPath,
           bookPath: book.path,
@@ -399,7 +405,7 @@ class BookUtil {
         ipcRenderer.invoke("open-book", {
           url: `${window.location.href.split("#")[0]}#/${ref}/${
             book.key
-          }?title=${book.name}&file=${book.key}`,
+          }?title=${book.name}&file=${book.key}${keywordSearchParam}`,
           storagePath: getStorageLocation(),
           markdownSyncPath,
           bookPath: book.path,
@@ -414,7 +420,7 @@ class BookUtil {
       window.open(
         `${window.location.href.split("#")[0]}#/${ref}/${book.key}?title=${
           book.name
-        }&file=${book.key}`
+        }&file=${book.key}${keywordSearchParam}`
       );
     }
   }

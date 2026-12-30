@@ -845,3 +845,113 @@
   background: #f5f8ff;
   font-variant-numeric: tabular-nums;
 }
+
+/* 全书搜索作为管理页正式页面 */
+.keyword-search-page-container {
+  position: absolute;
+  top: 80px;
+  left: 220px;
+  width: calc(100% - 240px);
+  height: calc(100% - 125px);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.keyword-search-page.keyword-search-dialog {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border-radius: 12px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+/* 阅读页左侧固定全库搜索 */
+.keyword-search-reader-panel.keyword-search-dialog {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-right: 1px solid rgba(148, 163, 184, 0.25);
+  font-size: 12px;
+}
+.keyword-search-reader-panel .keyword-search-header {
+  padding: 10px 12px 8px;
+}
+.keyword-search-reader-panel .keyword-search-title {
+  font-size: 15px;
+}
+.keyword-search-reader-panel .keyword-search-subtitle {
+  display: none;
+}
+.keyword-search-reader-panel .keyword-search-close {
+  width: 28px;
+  height: 28px;
+  font-size: 20px;
+}
+.keyword-search-reader-panel .keyword-search-panel {
+  padding: 8px 10px;
+}
+.keyword-search-reader-panel .keyword-search-input-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.keyword-search-reader-panel .keyword-search-input {
+  flex: 1 1 100%;
+  height: 34px;
+  font-size: 12px;
+  padding: 0 10px;
+}
+.keyword-search-reader-panel .keyword-search-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.keyword-search-reader-panel .keyword-search-options-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.keyword-search-reader-panel .keyword-search-literal-note {
+  display: none;
+}
+.keyword-search-reader-panel .keyword-search-tabs {
+  padding: 0 10px;
+  gap: 4px;
+}
+.keyword-search-reader-panel .keyword-search-tab {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.keyword-search-reader-panel .keyword-search-body {
+  padding: 8px 10px 12px;
+}
+.keyword-search-reader-panel .keyword-search-stats {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.keyword-search-reader-panel .keyword-search-result-actions {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.keyword-search-reader-panel .keyword-search-book {
+  padding: 8px;
+  gap: 8px;
+}
+.keyword-search-reader-panel .keyword-search-book-cover {
+  display: none;
+}
+.keyword-search-reader-panel .keyword-search-book-head {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.keyword-search-reader-panel .keyword-search-matrix-wrap {
+  overflow-x: auto;
+}
+.keyword-search-reader-panel .keyword-search-footer {
+  display: none;
+}

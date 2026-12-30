@@ -4,8 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import "./header.css";
 import SearchBox from "../../components/searchBox";
 import ImportLocal from "../../components/importLocal";
-import BookSourceDialog from "../../components/bookSourceDialog";
-import KeywordSearchDialog from "../../components/keywordSearchDialog";
 import {
   ConfigService,
   KookitConfig,
@@ -1076,8 +1074,6 @@ const Header = (props: HeaderProps) => {
           handleDrag: props.handleDrag,
         } as any)}
       />
-      <BookSourceDialog />
-      <KeywordSearchDialog />
       <SupportDialog />
       <UpdateInfo />
     </div>

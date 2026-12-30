@@ -73,6 +73,7 @@ const KeywordSearchDialog = () => {
   const [activeResult, setActiveResult] =
     useState<KeywordSearchResultPayload | null>(null);
   const [tab, setTab] = useState<"results" | "saved">("results");
+  const [resultView, setResultView] = useState<"cards" | "matrix">("cards");
   const [savedSearches, setSavedSearches] = useState<SavedKeywordSearch[]>([]);
   const [savedLoading, setSavedLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -425,6 +426,9 @@ const KeywordSearchDialog = () => {
               ))}
             </div>
           </div>
+          <div className="keyword-search-literal-note">
+            每个关键词按输入原文固定字面匹配（不拆词、不改写）；多个关键词可同时检索并分别统计次数。
+          </div>
         </div>
 
         <div className="keyword-search-tabs">
@@ -571,6 +575,22 @@ const KeywordSearchDialog = () => {
                       </span>
                     </div>
                     <div className="keyword-search-result-actions">
+                      <div className="keyword-search-view-switch">
+                        <button
+                          type="button"
+                          className={resultView === "cards" ? "active" : ""}
+                          onClick={() => setResultView("cards")}
+                        >
+                          书籍卡片
+                        </button>
+                        <button
+                          type="button"
+                          className={resultView === "matrix" ? "active" : ""}
+                          onClick={() => setResultView("matrix")}
+                        >
+                          多维度列表
+                        </button>
+                      </div>
                       <button
                         type="button"
                         className="keyword-search-btn small ghost ai"
@@ -621,6 +641,56 @@ const KeywordSearchDialog = () => {
                           : ""}
                         。可尝试切换为“包含任意关键词”，或减少关键词数量。
                       </div>
+                    </div>
+                  ) : resultView === "matrix" ? (
+                    <div className="keyword-search-matrix-wrap">
+                      <table className="keyword-search-matrix">
+                        <thead>
+                          <tr>
+                            <th>排名</th>
+                            <th>书名</th>
+                            {activeResult.keywords.map((keyword) => (
+                              <th key={keyword}>{keyword}</th>
+                            ))}
+                            <th>总命中</th>
+                            <th>操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeResult.results.map((hit, index) => (
+                            <tr key={hit.bookKey}>
+                              <td className="keyword-search-matrix-rank">{index + 1}</td>
+                              <td className="keyword-search-matrix-book" title={hit.bookName}>
+                                {hit.bookName}
+                                <span>{hit.author || hit.format}</span>
+                              </td>
+                              {activeResult.keywords.map((keyword) => {
+                                const count = hit.keywordHits[keyword] || 0;
+                                return (
+                                  <td
+                                    key={keyword}
+                                    className={count > 0 ? "hit" : "zero"}
+                                  >
+                                    {count}
+                                  </td>
+                                );
+                              })}
+                              <td className="keyword-search-matrix-total">
+                                {hit.totalHits}
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="keyword-search-btn small ghost"
+                                  onClick={() => void handleOpenBook(hit)}
+                                >
+                                  打开
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   ) : (
                     <div className="keyword-search-results">

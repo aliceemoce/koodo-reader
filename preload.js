@@ -59,6 +59,7 @@ const INVOKE_CHANNELS = new Set([
   "reader-window-get-state",
   "reader-window-close",
   "open-console",
+  "replace-reader-book",
   "reload-reader",
   "reload-main",
   "new-chat",

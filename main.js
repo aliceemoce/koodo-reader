@@ -2164,7 +2164,7 @@ const createMainWin = () => {
     mainWin.webContents.openDevTools();
     event.returnvalue = true;
   });
-  ipcMain.handle("replace-reader-book", (event, url) => {
+  ipcMain.handle("replace-reader-book", async (event, url) => {
     const sender = event?.sender;
     if (!sender || sender.isDestroyed() || typeof url !== "string") {
       return false;
@@ -2173,8 +2173,15 @@ const createMainWin = () => {
     if (!url.startsWith(currentBase)) {
       return false;
     }
-    sender.loadURL(url);
-    return true;
+    try {
+      await sender.loadURL(url);
+      if (!sender.isDestroyed()) {
+        sender.reload();
+      }
+      return true;
+    } catch (error) {
+      return false;
+    }
   });
   ipcMain.handle("reload-reader", (event, arg) => {
     if (readerWindowList.length > 0) {

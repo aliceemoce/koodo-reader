@@ -15,7 +15,7 @@ import {
   type LegadoVariableSync,
 } from "./legadoRuleEntity";
 import { createJavaImporter, createOrgPackage, createPackagesStub } from "./legadoJavaShims";
-import { isJsoupElementLike } from "./legadoJsoupShim";
+import { isJsoupElementLike, legadoJavaMapStyleString } from "./legadoJsoupShim";
 import { ensureLegadoListApi } from "./legadoJsList";
 import { parseLegadoLenientJson } from "./legadoLooseJson";
 import {
@@ -302,12 +302,20 @@ type RunScopeBindings = {
 function wrapLegadoMapLike(data: Record<string, string>): Record<string, unknown> & {
   get(key: string): string;
 } {
-  return {
+  const out: Record<string, unknown> & { get(key: string): string } = {
     ...data,
     get(key: string) {
       return data[key] ?? "";
     },
   };
+  // 对齐 Java Map.toString：书源常写 String(result).match(/id=(\d+)/)
+  Object.defineProperty(out, "toString", {
+    value: () => legadoJavaMapStyleString(data),
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  });
+  return out;
 }
 
 function coerceLegadoMap(value: unknown): Record<string, unknown> & {
@@ -345,6 +353,14 @@ function coerceLegadoResult(value: unknown): unknown {
     // Jsoup Element：须保留 .outerHtml/.attr/.select（目录 isVip 等 `@js:result.outerHtml()`）
     // 若走下方 coerceLegadoMap，方法会被 String(fn) 成字符串 → outerHtml is not a function
     if (isJsoupElementLike(value)) return value;
+    // bindJsHtmlValue 包装的 JSON 结果带 Map 风格 toString + 字符串方法（match/replace），
+    // 不可再拆成普通扁平 map，否则 String(result) 变回 [object Object]
+    if (
+      typeof (obj as { match?: unknown }).match === "function" &&
+      typeof (obj as { replace?: unknown }).replace === "function"
+    ) {
+      return value;
+    }
     // 已有 .get 的 Map 风格对象原样返回
     if (typeof obj.get === "function") return value;
     // Legado StrResponse / Connection：body()/url()/raw() 为方法，不可当扁平 map 包掉

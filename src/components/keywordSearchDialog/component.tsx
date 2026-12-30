@@ -177,16 +177,26 @@ const KeywordSearchDialog = ({
 
   useEffect(() => {
     if (!isActive || tab !== "results" || !activeResult) return;
-    const targetScrollTop = useKeywordSearchStore.getState().scrollTop;
-    if (bodyRef.current) {
-      bodyRef.current.scrollTop = targetScrollTop;
-    }
-    const frame = window.requestAnimationFrame(() => {
-      if (bodyRef.current) {
-        bodyRef.current.scrollTop = targetScrollTop;
+    const applyScrollTop = () => {
+      if (!bodyRef.current) return;
+      bodyRef.current.scrollTop =
+        useKeywordSearchStore.getState().scrollTop;
+    };
+    applyScrollTop();
+    const frame = window.requestAnimationFrame(applyScrollTop);
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        window.requestAnimationFrame(applyScrollTop);
       }
-    });
-    return () => window.cancelAnimationFrame(frame);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener(
+        "visibilitychange",
+        handleVisibilityChange
+      );
+    };
   }, [isActive, activeResult, tab, resultView]);
 
   useEffect(() => {

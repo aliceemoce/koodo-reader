@@ -4,6 +4,7 @@ import {
 } from "../../assets/lib/kookit-extra-browser.min";
 import { isReadingRawPDF } from "../common";
 import type { KeywordJumpTarget } from "./types";
+import { getIndexedBookChapters } from "./extract";
 
 const normalizeForCompare = (text: string): string =>
   (text || "")
@@ -46,12 +47,56 @@ interface DomJumpCandidate {
 const BLOCK_TAG_PATTERN =
   /^(P|DIV|LI|BLOCKQUOTE|H[1-6]|SECTION|ARTICLE|UL|OL|TABLE|TR|TD)$/;
 
+const findBestBlockElementInDocument = (
+  doc: Document,
+  keyword: string,
+  snippetText?: string
+): { el: HTMLElement; score: number } | null => {
+  const keywordLower = (keyword || "").toLocaleLowerCase();
+  const targetNorm = normalizeForCompare(snippetText || "");
+  if (!doc?.body) return null;
+  const elements = Array.from(
+    doc.querySelectorAll("p,li,blockquote,h1,h2,h3,h4,h5,h6,pre,div")
+  ) as HTMLElement[];
+  let best: { el: HTMLElement; score: number } | null = null;
+  elements.forEach((el) => {
+    const text = (el.textContent || "").trim();
+    if (!text) return;
+    const maxLen = Math.max(4000, (snippetText || "").length * 4);
+    if (text.length > maxLen) return;
+    if (
+      Array.from(el.children).some((child) =>
+        BLOCK_TAG_PATTERN.test(child.tagName)
+      )
+    ) {
+      return;
+    }
+    const lower = text.toLocaleLowerCase();
+    if (keywordLower && !lower.includes(keywordLower)) {
+      return;
+    }
+    let score = 0;
+    if (targetNorm) {
+      const norm = normalizeForCompare(text);
+      if (norm.includes(targetNorm) || targetNorm.includes(norm)) {
+        score += 400 + Math.min(norm.length, targetNorm.length);
+      } else {
+        score += countSharedBigrams(norm, targetNorm) * 8;
+      }
+    } else {
+      score += 1;
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { el, score };
+    }
+  });
+  return best;
+};
+
 const collectDomJumpCandidates = (
   keyword: string,
   snippetText?: string
 ): DomJumpCandidate[] => {
-  const keywordLower = (keyword || "").toLocaleLowerCase();
-  const targetNorm = normalizeForCompare(snippetText || "");
   const frames = Array.from(document.querySelectorAll("iframe"));
   const candidates: DomJumpCandidate[] = [];
   frames.forEach((frame) => {
@@ -63,48 +108,146 @@ const collectDomJumpCandidates = (
       return;
     }
     if (!doc?.body) return;
-    const elements = Array.from(
-      doc.querySelectorAll(
-        "p,li,blockquote,h1,h2,h3,h4,h5,h6,pre,div"
-      )
-    ) as HTMLElement[];
-    elements.forEach((el) => {
-      const text = (el.textContent || "").trim();
-      if (!text) return;
-      const maxLen = Math.max(4000, (snippetText || "").length * 4);
-      if (text.length > maxLen) return;
-      if (
-        Array.from(el.children).some((child) =>
-          BLOCK_TAG_PATTERN.test(child.tagName)
-        )
-      ) {
-        return;
-      }
-      const lower = text.toLocaleLowerCase();
-      if (keywordLower && !lower.includes(keywordLower)) {
-        return;
-      }
-      let score = 0;
-      if (targetNorm) {
-        const norm = normalizeForCompare(text);
-        if (
-          norm.includes(targetNorm) ||
-          targetNorm.includes(norm)
-        ) {
-          score += 400 + Math.min(norm.length, targetNorm.length);
-        } else {
-          score += countSharedBigrams(norm, targetNorm) * 8;
-        }
-      } else {
-        score += 1;
-      }
-      if (score > 0) {
-        candidates.push({ el, doc, iframe, score });
-      }
-    });
+    const best = findBestBlockElementInDocument(
+      doc,
+      keyword,
+      snippetText
+    );
+    if (best) {
+      candidates.push({
+        el: best.el,
+        doc,
+        iframe,
+        score: best.score,
+      });
+    }
   });
   candidates.sort((a, b) => b.score - a.score);
   return candidates;
+};
+
+const loadBudgetChapterDocument = async (
+  entry: any
+): Promise<Document | null> => {
+  try {
+    const section = entry?.text;
+    if (!section || typeof section.load !== "function") return null;
+    const chapterUrl = await section.load();
+    if (!chapterUrl) return null;
+    const response = await fetch(chapterUrl);
+    const html = await response.text();
+    return new DOMParser().parseFromString(html, "text/html");
+  } catch (error) {
+    return null;
+  }
+};
+
+const estimateChapterIndexBySize = (
+  chapterDocList: any[],
+  ratio: number
+): number => {
+  if (!chapterDocList.length) return 0;
+  const sizes = chapterDocList.map((entry) => {
+    const size = Number(entry?.text?.size);
+    return Number.isFinite(size) && size > 0 ? size : 1;
+  });
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  if (!total) return 0;
+  const targetSize = Math.max(0, Math.min(1, ratio)) * total;
+  let cumulative = 0;
+  for (let index = 0; index < sizes.length; index += 1) {
+    cumulative += sizes[index];
+    if (cumulative >= targetSize) return index;
+  }
+  return chapterDocList.length - 1;
+};
+
+const findChapterForTarget = async (
+  chapterDocList: any[],
+  keyword: string,
+  snippetText: string,
+  indexedChapters: { text: string }[]
+): Promise<{
+  index: number;
+  entry: any;
+  paragraphText: string;
+  score: number;
+} | null> => {
+  if (!Array.isArray(chapterDocList) || !chapterDocList.length) {
+    return null;
+  }
+  const fullTextNorm = normalizeForCompare(
+    indexedChapters.map((chapter) => chapter.text || "").join("\n")
+  );
+  if (!fullTextNorm) return null;
+  const targetNorm = normalizeForCompare(snippetText || "");
+  let position = -1;
+  if (targetNorm) {
+    position = fullTextNorm.indexOf(targetNorm);
+    if (position === -1) {
+      const keywordLower = keyword.toLocaleLowerCase();
+      const keywordPos = targetNorm.toLocaleLowerCase().indexOf(keywordLower);
+      if (keywordPos !== -1) {
+        const start = Math.max(0, keywordPos - 24);
+        const probe = targetNorm.slice(start, start + 48);
+        if (probe) {
+          position = fullTextNorm.indexOf(probe);
+        }
+      }
+    }
+  } else {
+    position = fullTextNorm
+      .toLocaleLowerCase()
+      .indexOf(keyword.toLocaleLowerCase());
+  }
+  if (position === -1) return null;
+  const ratio = position / fullTextNorm.length;
+  const estimatedIndex = estimateChapterIndexBySize(
+    chapterDocList,
+    ratio
+  );
+  let best: {
+    index: number;
+    entry: any;
+    paragraphText: string;
+    score: number;
+  } | null = null;
+  const offsets = [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8];
+  const tried = new Set<number>();
+  for (const offset of offsets) {
+    const index = estimatedIndex + offset;
+    if (index < 0 || index >= chapterDocList.length || tried.has(index)) {
+      continue;
+    }
+    tried.add(index);
+    const doc = await loadBudgetChapterDocument(chapterDocList[index]);
+    if (!doc) continue;
+    const candidate = findBestBlockElementInDocument(
+      doc,
+      keyword,
+      snippetText || undefined
+    );
+    if (!candidate) continue;
+    const score = snippetText ? candidate.score : 1;
+    if (
+      snippetText &&
+      candidate.score < 16
+    ) {
+      continue;
+    }
+    if (!best || score > best.score) {
+      best = {
+        index,
+        entry: chapterDocList[index],
+        paragraphText: (candidate.el.textContent || "").trim(),
+        score,
+      };
+    }
+    if (snippetText && candidate.score >= 500) {
+      break;
+    }
+  }
+  return best;
 };
 
 const findJumpScroller = (
@@ -349,6 +492,55 @@ export const jumpToKeywordInBook = async (options: {
       }
     }
     if (document.querySelector(".scrolling-html-viewer-page")) {
+      const chapterDocList = rendition?.chapterDocList;
+      if (
+        currentBook &&
+        Array.isArray(chapterDocList) &&
+        chapterDocList.length > 0 &&
+        typeof rendition?.goToPosition === "function"
+      ) {
+        try {
+          const { chapters } = await getIndexedBookChapters(
+            currentBook
+          );
+          const found = await findChapterForTarget(
+            chapterDocList,
+            keyword,
+            target.snippetText || "",
+            chapters
+          );
+          if (found) {
+            await rendition.goToPosition(
+              JSON.stringify({
+                text: found.paragraphText,
+                chapterTitle: found.entry?.label || "",
+                chapterDocIndex: found.index,
+                chapterHref: found.entry?.href || "",
+                count: "ignore",
+                percentage: "",
+                page: "",
+              })
+            );
+            const after = collectDomJumpCandidates(
+              keyword,
+              target.snippetText
+            )[0];
+            if (after) {
+              scrollDomTargetIntoView(after);
+              highlightJumpTarget(after, keyword, jumpStyle);
+            } else {
+              try {
+                rendition.highlightSearchNode?.(keyword, jumpStyle);
+              } catch (highlightError) {
+                // ignore
+              }
+            }
+            return true;
+          }
+        } catch (chapterJumpError) {
+          console.warn("按章节定位全书搜索命中失败:", chapterJumpError);
+        }
+      }
       return false;
     }
     if (!rendition || typeof rendition.doSearch !== "function") {

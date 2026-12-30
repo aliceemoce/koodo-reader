@@ -200,10 +200,20 @@ export const matchChaptersAgainstKeywords = (
   };
 };
 
+export const getMatchedKeywordCount = (hit: KeywordBookHit): number => {
+  if (Array.isArray(hit.matchedKeywords)) {
+    return hit.matchedKeywords.length;
+  }
+  return Object.values(hit.keywordHits || {}).filter((count) => count > 0)
+    .length;
+};
+
 export const sortKeywordBookHits = (
   hits: KeywordBookHit[]
 ): KeywordBookHit[] => {
   return [...hits].sort((a, b) => {
+    const matchedDiff = getMatchedKeywordCount(b) - getMatchedKeywordCount(a);
+    if (matchedDiff !== 0) return matchedDiff;
     if (b.totalHits !== a.totalHits) return b.totalHits - a.totalHits;
     return a.bookName.localeCompare(b.bookName, "zh-CN");
   });

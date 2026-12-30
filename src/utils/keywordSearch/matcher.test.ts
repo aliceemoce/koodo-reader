@@ -87,22 +87,34 @@ describe("matchChaptersAgainstKeywords", () => {
 });
 
 describe("sortKeywordBookHits", () => {
-  it("sorts by total hits desc then book name", () => {
-    const make = (bookName: string, totalHits: number): KeywordBookHit => ({
+  it("sorts by matched keyword kinds desc, then total hits desc, then book name", () => {
+    const make = (
+      bookName: string,
+      totalHits: number,
+      matchedKeywords: string[]
+    ): KeywordBookHit => ({
       bookKey: bookName,
       bookName,
       author: "",
       format: "TXT",
       totalHits,
-      keywordHits: {},
-      matchedKeywords: [],
+      keywordHits: Object.fromEntries(
+        matchedKeywords.map((keyword) => [keyword, totalHits])
+      ),
+      matchedKeywords,
       snippets: [],
     });
     const sorted = sortKeywordBookHits([
-      make("乙", 2),
-      make("甲", 5),
-      make("丙", 2),
+      make("乙", 900, ["齁", "啊啊"]),
+      make("甲", 10, ["齁", "玉足", "啊啊"]),
+      make("丙", 500, ["齁", "啊啊"]),
+      make("丁", 100, ["齁", "玉足", "啊啊"]),
     ]);
-    expect(sorted.map((item) => item.bookName)).toEqual(["甲", "丙", "乙"]);
+    expect(sorted.map((item) => item.bookName)).toEqual([
+      "丁",
+      "甲",
+      "丙",
+      "乙",
+    ]);
   });
 });

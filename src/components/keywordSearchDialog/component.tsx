@@ -10,7 +10,10 @@ import {
   KeywordSearchResultPayload,
   SavedKeywordSearch,
 } from "../../utils/keywordSearch/types";
-import { parseKeywordQuery } from "../../utils/keywordSearch/matcher";
+import {
+  getMatchedKeywordCount,
+  parseKeywordQuery,
+} from "../../utils/keywordSearch/matcher";
 import { runKeywordSearch } from "../../utils/keywordSearch/engine";
 import {
   clearBookTextIndex,
@@ -427,7 +430,7 @@ const KeywordSearchDialog = () => {
             </div>
           </div>
           <div className="keyword-search-literal-note">
-            每个关键词按输入原文固定字面匹配（不拆词、不改写）；多个关键词可同时检索并分别统计次数。
+            每个关键词按输入原文固定字面匹配（不拆词、不改写）；多个关键词可同时检索并分别统计次数，结果优先按命中的关键词种类数排序，其次按总命中次数排序。
           </div>
         </div>
 
@@ -649,6 +652,7 @@ const KeywordSearchDialog = () => {
                           <tr>
                             <th>排名</th>
                             <th>书名</th>
+                            <th>命中种类</th>
                             {activeResult.keywords.map((keyword) => (
                               <th key={keyword}>{keyword}</th>
                             ))}
@@ -663,6 +667,9 @@ const KeywordSearchDialog = () => {
                               <td className="keyword-search-matrix-book" title={hit.bookName}>
                                 {hit.bookName}
                                 <span>{hit.author || hit.format}</span>
+                              </td>
+                              <td className="keyword-search-matrix-matched">
+                                {getMatchedKeywordCount(hit)}/{activeResult.keywords.length}
                               </td>
                               {activeResult.keywords.map((keyword) => {
                                 const count = hit.keywordHits[keyword] || 0;
@@ -712,7 +719,7 @@ const KeywordSearchDialog = () => {
                               </div>
                               <div className="keyword-search-book-head-right">
                                 <span className="keyword-search-hit-badge">
-                                  共命中 {hit.totalHits} 次
+                                  命中 {getMatchedKeywordCount(hit)}/{activeResult.keywords.length} 种 · 共 {hit.totalHits} 次
                                 </span>
                                 <button
                                   type="button"

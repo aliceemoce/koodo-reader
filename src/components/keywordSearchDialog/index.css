@@ -838,3 +838,10 @@
   color: #111827;
   font-variant-numeric: tabular-nums;
 }
+
+.keyword-search-matrix-matched {
+  font-weight: 700;
+  color: #1d4ed8;
+  background: #f5f8ff;
+  font-variant-numeric: tabular-nums;
+}

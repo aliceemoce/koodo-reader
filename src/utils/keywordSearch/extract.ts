@@ -261,6 +261,23 @@ export const extractBookChapters = async (
     return await extractPdfChapters(pdfBuffer, getPdfPassword(book as any));
   }
 
+  if (format === "TXT") {
+    const txtBuffer = await readBookBuffer(book.key, "txt", bookPath);
+    if (!txtBuffer) throw new Error("TXT 文件不存在");
+    try {
+      const decoder = new TextDecoder(book.charset || "utf-8");
+      const text = decoder
+        .decode(new Uint8Array(txtBuffer))
+        .replace(/^\uFEFF/, "")
+        .trim();
+      if (text) {
+        return [{ label: "正文", text }];
+      }
+    } catch (error) {
+      console.warn("TXT 直接解码失败，回退解析器:", book.key, error);
+    }
+  }
+
   const originalBuffer = await readBookBuffer(
     book.key,
     format.toLowerCase(),

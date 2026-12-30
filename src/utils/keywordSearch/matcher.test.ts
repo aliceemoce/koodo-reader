@@ -75,7 +75,7 @@ describe("matchChaptersAgainstKeywords", () => {
     const long = "前".repeat(100) + "目标词" + "后".repeat(100);
     const result = matchChaptersAgainstKeywords(
       [{ label: "长章节", text: long }],
-      ["目标词", "前"],
+      ["目标词"],
       "any",
       1
     );

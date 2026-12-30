@@ -64,6 +64,12 @@ export function createLegadoJson(): JSON {
         const obj = Array.isArray(text) ? ensureLegadoListApi(text) : text;
         return reviver ? JSON.parse(JSON.stringify(obj), reviver) : obj;
       }
+      // 对齐 Rhino/原生 JSON.parse：空串/空白串必须抛 SyntaxError，
+      // 否则书源常用 `try { JSON.parse(source.getVariable()) } catch { 默认值 }`
+      // 会把空变量宽松解析成 null 并在访问 .server 时抛 TypeError。
+      if (typeof text === "string" && text.trim() === "") {
+        throw new SyntaxError("Unexpected end of JSON input");
+      }
       const parsed = parseLegadoLenientJson(String(text));
       const out = Array.isArray(parsed) ? ensureLegadoListApi(parsed) : parsed;
       return reviver ? JSON.parse(JSON.stringify(out), reviver) : out;

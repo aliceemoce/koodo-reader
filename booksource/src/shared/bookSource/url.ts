@@ -35,25 +35,28 @@ export function normalizeRemoteImageUrl(url?: string): string | undefined {
   return u || undefined;
 }
 
-/** Legado SearchModel 结果分级：完全匹配 / 包含 / 其他 */
-export type SearchMatchTier = "exact" | "contains" | "other";
+/** Legado SearchModel.mergeItems 结果分级：完全匹配 / 标签匹配 / 包含 / 其他 */
+export type SearchMatchTier = "exact" | "tags" | "contains" | "other";
 
 export function searchMatchTier(
   name: string,
   author: string,
   key: string,
+  kind?: string | null,
 ): SearchMatchTier {
   const kw = key.trim();
   if (!kw) return "other";
   if (name === kw || author === kw) return "exact";
+  if (kind?.includes(kw)) return "tags";
   if (name.includes(kw) || author.includes(kw)) return "contains";
   return "other";
 }
 
 const TIER_RANK: Record<SearchMatchTier, number> = {
   exact: 0,
-  contains: 1,
-  other: 2,
+  tags: 1,
+  contains: 2,
+  other: 3,
 };
 
 /** 用于结果排序：对齐 Legado mergeItems 优先级 */

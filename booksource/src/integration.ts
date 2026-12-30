@@ -145,7 +145,37 @@ function metaToEngineBook(meta: NetworkBookMeta): Book {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message || String(error);
+  if (error instanceof Error) {
+    const base = error.message || String(error);
+    const cause = (error as { cause?: unknown }).cause;
+    if (cause && cause !== error) {
+      const causeText = errorMessage(cause);
+      if (causeText && !base.includes(causeText)) {
+        return `${base} (${causeText})`;
+      }
+    }
+    return base;
+  }
+  if (error && typeof error === "object") {
+    const obj = error as {
+      code?: unknown;
+      message?: unknown;
+      errors?: unknown[];
+    };
+    const code = typeof obj.code === "string" ? obj.code : "";
+    const msg = typeof obj.message === "string" ? obj.message : "";
+    if (code || msg) {
+      const self = [code, msg].filter(Boolean).join(": ");
+      const nested = Array.isArray(obj.errors)
+        ? obj.errors
+            .slice(0, 2)
+            .map((e) => errorMessage(e))
+            .filter(Boolean)
+            .join("; ")
+        : "";
+      return nested && !self.includes(nested) ? `${self} (${nested})` : self;
+    }
+  }
   return String(error);
 }
 
@@ -259,26 +289,28 @@ function raceWithSignal<T>(promise: Promise<T>, signal: SearchSignal): Promise<T
 }
 
 /**
- * 对齐 Legado SearchModel.rebuildAggregate：
- *  - 同一 name+author 合并为一个条目，记录 origins / originNames
- *  - 完全匹配（name 或 author === 关键词）优先，其次包含，最后其他（精准模式下不要其他）
- *  - 完全匹配与包含匹配按来源数降序；其他保持首次出现顺序
+ * 对齐 Legado SearchModel.mergeItems：
+ *  - 同一档内 name+author 合并，记录 origins / originNames（同一 origin 不重复累计）
+ *  - 严格按 equal（name/author === 关键词）→ tags（kind 含关键词）→ contains → other 分档
+ *  - equal/tags/contains 按来源数降序；other 保持首次出现顺序；精准模式丢弃 other
  */
 function aggregateSearchResults(
   key: string,
   groups: Map<string, SearchBookItem[]>,
   precisionSearch: boolean
 ): SearchBookItem[] {
-  const equal: SearchBookItem[] = [];
-  const contains: SearchBookItem[] = [];
-  const other: SearchBookItem[] = [];
-  const equalIndex = new Map<string, SearchBookItem>();
-  const containsIndex = new Map<string, SearchBookItem>();
-  const otherIndex = new Map<string, SearchBookItem>();
+  type Bucket = {
+    books: SearchBookItem[];
+    index: Map<string, SearchBookItem>;
+  };
+  const newBucket = (): Bucket => ({ books: [], index: new Map() });
+  const equal = newBucket();
+  const tags = newBucket();
+  const contains = newBucket();
+  const other = newBucket();
 
   const addOrMerge = (
-    books: SearchBookItem[],
-    index: Map<string, SearchBookItem>,
+    bucket: Bucket,
     book: SearchBookItem,
     sourceUrl: string,
     sourceName: string
@@ -286,7 +318,7 @@ function aggregateSearchResults(
     const mergeKey = book.name + "\u0000" + (book.author || "");
     const origin = book.origin || sourceUrl;
     const originName = book.originName || sourceName;
-    const existing = index.get(mergeKey);
+    const existing = bucket.index.get(mergeKey);
     if (!existing) {
       const copy: SearchBookItem = {
         ...book,
@@ -296,8 +328,8 @@ function aggregateSearchResults(
         originNames: [originName],
         originCount: 1,
       };
-      books.push(copy);
-      index.set(mergeKey, copy);
+      bucket.books.push(copy);
+      bucket.index.set(mergeKey, copy);
       return;
     }
     if (!existing.origins) existing.origins = [existing.origin];
@@ -313,19 +345,26 @@ function aggregateSearchResults(
     for (const book of books) {
       const sourceUrl = book.origin || "";
       const sourceName = book.originName || "";
-      const tier = searchMatchTier(book.name, book.author, key);
+      const tier = searchMatchTier(book.name, book.author, key, book.kind);
       if (tier === "exact") {
-        addOrMerge(equal, equalIndex, book, sourceUrl, sourceName);
+        addOrMerge(equal, book, sourceUrl, sourceName);
+      } else if (tier === "tags") {
+        addOrMerge(tags, book, sourceUrl, sourceName);
       } else if (tier === "contains") {
-        addOrMerge(contains, containsIndex, book, sourceUrl, sourceName);
+        addOrMerge(contains, book, sourceUrl, sourceName);
       } else if (!precisionSearch) {
-        addOrMerge(other, otherIndex, book, sourceUrl, sourceName);
+        addOrMerge(other, book, sourceUrl, sourceName);
       }
     }
   }
-  equal.sort((a, b) => (b.originCount || 1) - (a.originCount || 1));
-  contains.sort((a, b) => (b.originCount || 1) - (a.originCount || 1));
-  return precisionSearch ? [...equal, ...contains] : [...equal, ...contains, ...other];
+  const byOriginsDesc = (a: SearchBookItem, b: SearchBookItem) =>
+    (b.originCount || 1) - (a.originCount || 1);
+  equal.books.sort(byOriginsDesc);
+  tags.books.sort(byOriginsDesc);
+  contains.books.sort(byOriginsDesc);
+  return precisionSearch
+    ? [...equal.books, ...tags.books, ...contains.books]
+    : [...equal.books, ...tags.books, ...contains.books, ...other.books];
 }
 
 async function searchAll(
@@ -417,7 +456,8 @@ async function searchAll(
           let filtered = found;
           if (precisionSearch) {
             filtered = filtered.filter(
-              (item) => searchMatchTier(item.name, item.author, key) !== "other"
+              (item) =>
+                searchMatchTier(item.name, item.author, key, item.kind) !== "other"
             );
           }
           // 对齐 Legado WebBook.analyzeBookList 末尾 distinctByBookUrl：

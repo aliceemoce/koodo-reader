@@ -20,12 +20,7 @@ import { legadoJsonValueToString } from "./legadoJavaApi";
 import { runBackstageWebView } from "./backstageWebView";
 import { isWebViewAllowed } from "./runtimeFlags";
 import { fetchViaChromiumNet } from "./chromiumNetFetch";
-import { splitAtJsRule } from "./legadoRuleSplit";
-import {
-  isLegadoEmbeddedRuleExpr,
-  isLegadoJsonPathExpr,
-  parseLegadoUrlSuffixJson,
-} from "./legadoCompositeRule";
+import { isLegadoEmbeddedRuleExpr, isLegadoJsonPathExpr, parseLegadoUrlSuffixJson } from "./legadoCompositeRule";
 import { withSourceRateLimit } from "./concurrentRateLimiter";
 import { extractProxyFromHeaders } from "./httpProxy";
 
@@ -447,35 +442,20 @@ export class AnalyzeUrl {
   }
 
   private async analyzeJs(): Promise<void> {
-    let result = this.ruleUrl;
-    const trimmed = this.ruleUrl.trim();
-    if (trimmed.startsWith("@js:") && !trimmed.includes("<js>")) {
-      const { jsPart, rest } = splitAtJsRule(trimmed);
-      const js = jsPart.replace(/^@js:\n?/, "");
-      result = String(
-        await evalJsAsync(js, {
-          source: this.source,
-          result,
-          baseUrl: this.baseUrl,
-          key: this.key,
-          page: this.page,
-          host: this.host,
-          java: this.buildAnalyzeUrlJava(),
-        }),
-      );
-      if (rest) result = rest.replace("@result", String(result));
-      this.ruleUrl = result;
-      return;
-    }
+    // 对齐 Legado AppPattern.JS_PATTERN = `<js>([\w\W]*?)</js>|@js:([\w\W]*)`
+    // 支持 URL 尾部 `\n@js:java.put(...);result`（执行副作用后返回 URL 串），
+    // 原实现只识别开头的 @js:，会把尾部 @js 当 URL 发出（如猫耳FM）。
+    const ruleUrl = this.ruleUrl;
+    const re = /<js>([\w\W]*?)<\/js>|@js:([\w\W]*)/gi;
+    let result = ruleUrl;
     let start = 0;
-    const re = /<js>([\s\S]*?)<\/js>/g;
     let m: RegExpExecArray | null;
-    while ((m = re.exec(this.ruleUrl))) {
+    while ((m = re.exec(ruleUrl))) {
       if (m.index > start) {
-        const part = this.ruleUrl.slice(start, m.index).trim();
+        const part = ruleUrl.slice(start, m.index).trim();
         if (part) result = part.replace("@result", String(result));
       }
-      const js = m[1] ?? "";
+      const js = m[2] ?? m[1] ?? "";
       result = String(
         await evalJsAsync(js, {
           source: this.source,
@@ -489,8 +469,8 @@ export class AnalyzeUrl {
       );
       start = m.index + m[0].length;
     }
-    if (this.ruleUrl.length > start) {
-      const part = this.ruleUrl.slice(start).trim();
+    if (ruleUrl.length > start) {
+      const part = ruleUrl.slice(start).trim();
       if (part) result = part.replace("@result", String(result));
     }
     this.ruleUrl = result;

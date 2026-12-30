@@ -14,6 +14,51 @@ import {
 
 const MAX_BYTES = 8 * 1024 * 1024;
 
+/** 对齐 OkHttp retryOnConnectionFailure：仅对瞬时连接错误重试，DNS 不存在等永久错误不重试 */
+function isTransientNetworkError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const codes = new Set<string>();
+  const check = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const obj = value as {
+      code?: unknown;
+      message?: unknown;
+      cause?: unknown;
+      errors?: unknown[];
+    };
+    if (typeof obj.code === "string") codes.add(obj.code.toUpperCase());
+    if (
+      typeof obj.message === "string" &&
+      /socket hang up|other side closed|ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN/i.test(
+        obj.message,
+      )
+    ) {
+      return true;
+    }
+    if (obj.cause && check(obj.cause)) return true;
+    if (Array.isArray(obj.errors) && obj.errors.some((e) => check(e))) {
+      return true;
+    }
+    return false;
+  };
+  const hit = check(error);
+  for (const code of codes) {
+    if (
+      /^(ECONNRESET|ETIMEDOUT|EPIPE|EAI_AGAIN|ECONNABORTED|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED|UND_ERR_DESTROYED)$/.test(
+        code,
+      )
+    ) {
+      return true;
+    }
+  }
+  return hit;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export type ChromiumNetFetchResult = {
   url: string;
   body: string;
@@ -199,22 +244,10 @@ export async function fetchViaChromiumNet(opts: {
     if (ck) headers.Cookie = ck;
   }
 
-  try {
-    return await fetchViaUndici({
-      url: opts.url,
-      method,
-      headers,
-      body: opts.body,
-      charset: opts.charset,
-      timeoutMs: opts.timeoutMs,
-      proxy: opts.proxy,
-      redirect: opts.redirect,
-      signal: opts.signal,
-    });
-  } catch (undiciErr) {
-    if (opts.signal?.aborted) throw undiciErr;
+  let undiciErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return await fetchViaChromiumSession({
+      return await fetchViaUndici({
         url: opts.url,
         method,
         headers,
@@ -225,9 +258,30 @@ export async function fetchViaChromiumNet(opts: {
         redirect: opts.redirect,
         signal: opts.signal,
       });
-    } catch {
-      throw undiciErr;
+    } catch (err) {
+      undiciErr = err;
+      if (opts.signal?.aborted) throw err;
+      if (attempt === 0 && isTransientNetworkError(err)) {
+        await delay(250);
+        continue;
+      }
+      break;
     }
+  }
+  try {
+    return await fetchViaChromiumSession({
+      url: opts.url,
+      method,
+      headers,
+      body: opts.body,
+      charset: opts.charset,
+      timeoutMs: opts.timeoutMs,
+      proxy: opts.proxy,
+      redirect: opts.redirect,
+      signal: opts.signal,
+    });
+  } catch {
+    throw undiciErr;
   }
 }
 

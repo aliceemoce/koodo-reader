@@ -678,11 +678,14 @@ async function analyzeBookList(
     if (item) items.push(item);
   }
   if (reverse) items.reverse();
-  const seen = new Set<string>();
+  // 对齐 Legado BookList：LinkedHashSet<SearchBook>，SearchBook.equals 仅按 bookUrl。
+  // 不能按 name::author 去重（会吞掉同作者同名的不同书）。
+  const seenBookUrls = new Set<string>();
   const deduped = items.filter((item) => {
-    const k = `${item.name}::${item.author}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
+    const bookUrl = item.bookUrl || "";
+    if (!bookUrl) return true;
+    if (seenBookUrls.has(bookUrl)) return false;
+    seenBookUrls.add(bookUrl);
     return true;
   });
   await fillSearchIntrosFromBookInfo(source, deduped, rule, body, host, logs);
@@ -816,10 +819,11 @@ async function parseSearchItem(
   const savedBaseUrl = ar.currentBaseUrl;
   ar.setContent(el, baseUrl);
   try {
-    const name = await ar.getString(rule.name, el);
+    // 对齐 Legado BookList.getSearchItem：name/author 均经过 BookHelp.formatBook*
+    // （author 允许为空串，不能填“未知”，否则跨源合并键与手机不一致）
+    const name = formatLegadoBookName(await ar.getString(rule.name, el));
     if (!name) return null;
-    const author =
-      (await resolveExploreListAuthor(ar, rule.author, el, name)) || "未知";
+    const author = formatLegadoBookAuthor(await ar.getString(rule.author, el));
 
     const kindParts = await resolveBookInfoKindParts(ar, rule.kind, el);
     warnSuspiciousKindTags(kindParts, logs, source.bookSourceName);
@@ -845,16 +849,11 @@ async function parseSearchItem(
 
     const hasBookUrlRule = Boolean(rule.bookUrl?.trim());
     let bookUrl = await ar.getUrl(rule.bookUrl ?? "", el);
+    // 对齐 Legado BookList.getSearchItem：bookUrl 规则未命中时回退 baseUrl/请求地址，
+    // 不丢弃整条搜索结果。
     if (!bookUrl) {
-      if (hasBookUrlRule) {
-        logs.push(
-          `[${source.bookSourceName}] 「${name}」详情 URL 规则解析失败（请查看 JS 错误）`,
-        );
-        return null;
-      }
       bookUrl = requestUrl || baseUrl;
-    }
-    if (hasBookUrlRule && (bookUrl.includes("@js:") || bookUrl.includes("<js>"))) {
+    } else if (hasBookUrlRule && (bookUrl.includes("@js:") || bookUrl.includes("<js>"))) {
       logs.push(
         `[${source.bookSourceName}] 「${name}」详情 URL 未正确执行 JS 规则，已跳过`,
       );

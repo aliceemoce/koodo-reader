@@ -488,8 +488,19 @@ const KeywordSearchDialog = ({
         const nextHash = `#/${ref}/${(book as any).key}?title=${encodeURIComponent(
           (book as any).name || ""
         )}&file=${(book as any).key}&keywordSearch=1${jumpParam}`;
-        window.location.href = `${window.location.href.split("#")[0]}${nextHash}`;
-        window.location.reload();
+        const nextUrl = `${window.location.href.split("#")[0]}${nextHash}`;
+        const electronApi = (window as any).electronAPI;
+        if (electronApi && typeof electronApi.invoke === "function") {
+          const replaced = await electronApi.invoke(
+            "replace-reader-book",
+            nextUrl
+          );
+          if (replaced) {
+            return;
+          }
+        }
+        window.location.replace(nextUrl);
+        window.setTimeout(() => window.location.reload(), 60);
         return;
       }
       await BookUtil.redirectBook(book as any, {

@@ -2164,6 +2164,18 @@ const createMainWin = () => {
     mainWin.webContents.openDevTools();
     event.returnvalue = true;
   });
+  ipcMain.handle("replace-reader-book", (event, url) => {
+    const sender = event?.sender;
+    if (!sender || sender.isDestroyed() || typeof url !== "string") {
+      return false;
+    }
+    const currentBase = sender.getURL().split("#")[0];
+    if (!url.startsWith(currentBase)) {
+      return false;
+    }
+    sender.loadURL(url);
+    return true;
+  });
   ipcMain.handle("reload-reader", (event, arg) => {
     if (readerWindowList.length > 0) {
       readerWindowList.forEach((win) => {

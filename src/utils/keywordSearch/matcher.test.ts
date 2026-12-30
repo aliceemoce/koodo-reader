@@ -84,6 +84,22 @@ describe("matchChaptersAgainstKeywords", () => {
     expect(result.snippets[0].text.endsWith("…")).toBe(true);
     expect(result.snippets[0].text).toContain("目标词");
   });
+
+  it("returns more than 3 spaced snippets when a chapter has many hits", () => {
+    const longChapter = Array.from(
+      { length: 30 },
+      (_, index) => `第${index + 1}段 目标词 ${"内容".repeat(60)}`
+    ).join("\n");
+    const result = matchChaptersAgainstKeywords(
+      [{ label: "正文", text: longChapter }],
+      ["目标词"],
+      "any",
+      20
+    );
+    expect(result.totalHits).toBe(30);
+    expect(result.snippets.length).toBeGreaterThan(3);
+    expect(result.snippets.length).toBeLessThanOrEqual(20);
+  });
 });
 
 describe("sortKeywordBookHits", () => {

@@ -628,6 +628,29 @@
   gap: 8px;
 }
 
+.keyword-search-more-btn {
+  align-self: flex-start;
+  border: 1px solid #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.keyword-search-more-btn:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.keyword-search-more-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .keyword-search-snippet {
   border-left: 3px solid var(--kw-accent);
   background: #f8fafc;

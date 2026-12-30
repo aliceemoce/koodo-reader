@@ -9,8 +9,8 @@ import {
 const MAX_KEYWORDS = 20;
 const SNIPPET_CONTEXT_BEFORE = 48;
 const SNIPPET_CONTEXT_AFTER = 72;
-const MAX_SNIPPETS = 3;
-const SAMPLE_MATCHES_PER_KEYWORD = 8;
+export const MAX_SNIPPETS = 20;
+const SAMPLE_MATCHES_PER_KEYWORD = 20;
 
 interface MatchPosition {
   index: number;
@@ -67,16 +67,38 @@ const collectMatches = (
   const needle = keyword.toLocaleLowerCase();
   const sample: MatchPosition[] = [];
   if (!lowerHaystack || !needle) return { count: 0, sample };
-  let count = 0;
+  const positions: number[] = [];
   let from = 0;
   while (from <= lowerHaystack.length - needle.length) {
     const index = lowerHaystack.indexOf(needle, from);
     if (index === -1) break;
-    count += 1;
-    if (sample.length < sampleLimit) {
-      sample.push({ index, length: needle.length });
-    }
+    positions.push(index);
     from = index + needle.length;
+  }
+  const count = positions.length;
+  if (sampleLimit <= 0 || count === 0) return { count, sample };
+  if (count <= sampleLimit) {
+    return {
+      count,
+      sample: positions.map((index) => ({ index, length: needle.length })),
+    };
+  }
+  if (sampleLimit === 1) {
+    return {
+      count,
+      sample: [{ index: positions[0], length: needle.length }],
+    };
+  }
+  const step = (count - 1) / (sampleLimit - 1);
+  const picked = new Set<number>();
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const positionIndex = Math.min(count - 1, Math.round(i * step));
+    if (picked.has(positionIndex)) continue;
+    picked.add(positionIndex);
+    sample.push({
+      index: positions[positionIndex],
+      length: needle.length,
+    });
   }
   return { count, sample };
 };
@@ -123,8 +145,8 @@ export const matchChaptersAgainstKeywords = (
     }
 
     for (const group of sampledByKeyword) {
-      // 每个关键词最多取前 3 处生成候选片段，避免常用词产生海量候选
-      group.positions.slice(0, 3).forEach((position) => {
+      // 在整章中均匀抽样，避免长章节只显示开头几处命中
+      group.positions.forEach((position) => {
         const start = Math.max(0, position.index - SNIPPET_CONTEXT_BEFORE);
         const end = Math.min(
           snippetSource.length,

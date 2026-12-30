@@ -13,11 +13,14 @@ import {
 } from "../../utils/keywordSearch/types";
 import {
   getMatchedKeywordCount,
+  MAX_SNIPPETS,
+  matchChaptersAgainstKeywords,
   parseKeywordQuery,
 } from "../../utils/keywordSearch/matcher";
 import { runKeywordSearch } from "../../utils/keywordSearch/engine";
 import {
   clearBookTextIndex,
+  getIndexedBookChapters,
 } from "../../utils/keywordSearch/extract";
 import {
   deleteSavedKeywordSearch,
@@ -106,6 +109,10 @@ const KeywordSearchDialog = ({
   const currentBook = useAppStore((s) => s.book.currentBook);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
   const [activeSnippetKey, setActiveSnippetKey] = useState("");
+  const [expandedBooks, setExpandedBooks] = useState<Record<string, boolean>>(
+    {}
+  );
+  const [snippetLoadingBook, setSnippetLoadingBook] = useState("");
   const lastAutoJumpRef = useRef("");
   const [searching, setSearching] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -297,6 +304,7 @@ const KeywordSearchDialog = ({
       return;
     }
     resetForNewSearch();
+    setExpandedBooks({});
     setProgress(null);
     setSearching(true);
     setStopping(false);
@@ -551,6 +559,66 @@ const KeywordSearchDialog = ({
       return;
     }
     await handleOpenBook(hit, target);
+  };
+
+  const loadMoreSnippets = async (hit: KeywordBookHit) => {
+    if (
+      !activeResult ||
+      hit.snippets.length > 3 ||
+      hit.totalHits <= hit.snippets.length
+    ) {
+      return;
+    }
+    setSnippetLoadingBook(hit.bookKey);
+    try {
+      let book = booksRef.current.find((item) => item.key === hit.bookKey);
+      if (!book) {
+        const rawBooks = await BookUtil.getAllBooks();
+        book = (rawBooks || []).find((item: any) => item.key === hit.bookKey);
+      }
+      if (!book) return;
+      const { chapters } = await getIndexedBookChapters(book as any);
+      if (!chapters.length) return;
+      const match = matchChaptersAgainstKeywords(
+        chapters,
+        activeResult.keywords,
+        activeResult.matchMode,
+        MAX_SNIPPETS
+      );
+      if (match.snippets.length <= hit.snippets.length) return;
+      const updatedPayload: KeywordSearchResultPayload = {
+        ...activeResult,
+        results: activeResult.results.map((item) =>
+          item.bookKey === hit.bookKey
+            ? { ...item, snippets: match.snippets }
+            : item
+        ),
+      };
+      setActiveResult(updatedPayload);
+    } catch (error) {
+      console.error("加载更多命中片段失败:", error);
+      toast.error("加载更多命中片段失败");
+    } finally {
+      setSnippetLoadingBook("");
+    }
+  };
+
+  const handleToggleSnippets = async (hit: KeywordBookHit) => {
+    const expanded = Boolean(expandedBooks[hit.bookKey]);
+    if (expanded) {
+      setExpandedBooks((prev) => ({
+        ...prev,
+        [hit.bookKey]: false,
+      }));
+      return;
+    }
+    if (hit.snippets.length <= 3 && hit.totalHits > hit.snippets.length) {
+      await loadMoreSnippets(hit);
+    }
+    setExpandedBooks((prev) => ({
+      ...prev,
+      [hit.bookKey]: true,
+    }));
   };
 
   const handleClearIndex = async () => {
@@ -988,7 +1056,12 @@ const KeywordSearchDialog = ({
                     </div>
                   ) : (
                     <div className="keyword-search-results">
-                      {activeResult.results.map((hit) => (
+                      {activeResult.results.map((hit) => {
+                        const expanded = Boolean(expandedBooks[hit.bookKey]);
+                        const visibleSnippets = expanded
+                          ? hit.snippets
+                          : hit.snippets.slice(0, 3);
+                        return (
                         <div className="keyword-search-book" key={hit.bookKey}>
                           <div className="keyword-search-book-cover">
                             {(hit.bookName || "书").slice(0, 1)}
@@ -1049,7 +1122,7 @@ const KeywordSearchDialog = ({
                             </div>
                             {hit.snippets.length > 0 ? (
                               <div className="keyword-search-snippets">
-                                {hit.snippets.map((snippet, index) => {
+                                {visibleSnippets.map((snippet, index) => {
                                   const snippetKey = `${hit.bookKey}:${index}:${snippet.text}`;
                                   return (
                                     <div
@@ -1097,11 +1170,26 @@ const KeywordSearchDialog = ({
                                     </div>
                                   );
                                 })}
+                                {hit.totalHits > 3 || hit.snippets.length > 3 ? (
+                                  <button
+                                    type="button"
+                                    className="keyword-search-more-btn"
+                                    disabled={snippetLoadingBook === hit.bookKey}
+                                    onClick={() => void handleToggleSnippets(hit)}
+                                  >
+                                    {snippetLoadingBook === hit.bookKey
+                                      ? "正在加载更多片段…"
+                                      : expanded
+                                        ? "收起命中片段"
+                                        : `展开更多命中片段（共 ${hit.totalHits} 次）`}
+                                  </button>
+                                ) : null}
                               </div>
                             ) : null}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </>

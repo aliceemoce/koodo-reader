@@ -21,6 +21,14 @@ export interface BookChapterText {
 export interface KeywordSnippet {
   chapter: string;
   text: string;
+  keyword?: string;
+}
+
+export interface KeywordJumpTarget {
+  bookKey: string;
+  keyword: string;
+  chapter?: string;
+  snippetText?: string;
 }
 
 export interface KeywordBookHit {

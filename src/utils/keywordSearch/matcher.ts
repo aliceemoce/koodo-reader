@@ -20,6 +20,7 @@ interface MatchPosition {
 interface SnippetCandidate {
   chapterIndex: number;
   label: string;
+  keyword: string;
   source: string;
   start: number;
   end: number;
@@ -142,6 +143,7 @@ export const matchChaptersAgainstKeywords = (
         candidates.push({
           chapterIndex,
           label: chapterLabel,
+          keyword: group.keyword,
           source: snippetSource,
           start,
           end,
@@ -180,6 +182,7 @@ export const matchChaptersAgainstKeywords = (
       (candidate.start > 0 ? "…" : "") +
       candidate.source.slice(candidate.start, candidate.end).trim() +
       (candidate.end < candidate.source.length ? "…" : ""),
+    keyword: candidate.keyword,
   }));
 
   const matchedKeywords = keywords.filter(

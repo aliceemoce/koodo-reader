@@ -13,6 +13,7 @@ import { getCloudConfig } from "./common";
 import CoverUtil from "./coverUtil";
 import { LocalFileManager } from "./localFile";
 import TokenService from "../storage/tokenService";
+import type { KeywordJumpTarget } from "../keywordSearch/types";
 declare var window: any;
 
 class BookUtil {
@@ -241,16 +242,20 @@ class BookUtil {
   }
   static async redirectBook(
     book: BookModel,
-    options?: { openKeywordSearch?: boolean }
+    options?: { openKeywordSearch?: boolean; keywordJump?: KeywordJumpTarget }
   ) {
-    const keywordSearchParam = options?.openKeywordSearch
-      ? "&keywordSearch=1"
+    const keywordSearchParam =
+      options?.openKeywordSearch || options?.keywordJump
+        ? "&keywordSearch=1"
+        : "";
+    const keywordJumpParam = options?.keywordJump
+      ? `&keywordJump=${encodeURIComponent(JSON.stringify(options.keywordJump))}`
       : "";
     // 网络书：不落本地书籍文件，直接进入网络书阅读页（正文按章向书源实时拉取）
     if (book.format === "NETWORK") {
       const networkUrl = `${window.location.href.split("#")[0]}#/network/${
         book.key
-      }?title=${encodeURIComponent(book.name)}&file=${book.key}${keywordSearchParam}`;
+      }?title=${encodeURIComponent(book.name)}&file=${book.key}${keywordSearchParam}${keywordJumpParam}`;
       if (isElectron) {
         const markdownSyncConfig = ConfigService.getObjectConfig(
           "markdownSyncConfig",
@@ -395,7 +400,7 @@ class BookUtil {
         window.electronAPI.invoke("new-tab", {
           url: `${window.location.href.split("#")[0]}#/${ref}/${
             book.key
-          }?title=${book.name}&file=${book.key}${keywordSearchParam}`,
+          }?title=${book.name}&file=${book.key}${keywordSearchParam}${keywordJumpParam}`,
           storagePath: getStorageLocation(),
           markdownSyncPath,
           bookPath: book.path,
@@ -405,7 +410,7 @@ class BookUtil {
         ipcRenderer.invoke("open-book", {
           url: `${window.location.href.split("#")[0]}#/${ref}/${
             book.key
-          }?title=${book.name}&file=${book.key}${keywordSearchParam}`,
+          }?title=${book.name}&file=${book.key}${keywordSearchParam}${keywordJumpParam}`,
           storagePath: getStorageLocation(),
           markdownSyncPath,
           bookPath: book.path,
@@ -420,7 +425,7 @@ class BookUtil {
       window.open(
         `${window.location.href.split("#")[0]}#/${ref}/${book.key}?title=${
           book.name
-        }&file=${book.key}${keywordSearchParam}`
+        }&file=${book.key}${keywordSearchParam}${keywordJumpParam}`
       );
     }
   }

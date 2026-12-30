@@ -4,9 +4,11 @@ import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import BookUtil from "../../utils/file/bookUtil";
 import {
   KeywordBookHit,
+  KeywordJumpTarget,
   KeywordSearchBook,
   KeywordSearchProgress,
   KeywordSearchResultPayload,
+  KeywordSnippet,
   SavedKeywordSearch,
 } from "../../utils/keywordSearch/types";
 import {
@@ -28,6 +30,12 @@ import {
   summarizeSearchResultsWithAI,
 } from "../../utils/keywordSearch/ai";
 import { useKeywordSearchStore } from "../../store/keywordSearchStore";
+import { useAppStore } from "../../store/useAppStore";
+import {
+  jumpToKeywordInBook,
+  parseKeywordJumpFromHash,
+  resolveSnippetKeyword,
+} from "../../utils/keywordSearch/jump";
 import "./index.css";
 
 const escapeRegExp = (value: string): string =>
@@ -95,6 +103,10 @@ const KeywordSearchDialog = ({
     (s) => s.setReaderGlobalSearchOpen
   );
   const resetForNewSearch = useKeywordSearchStore((s) => s.resetForNewSearch);
+  const currentBook = useAppStore((s) => s.book.currentBook);
+  const htmlBook = useAppStore((s) => s.reader.htmlBook);
+  const [activeSnippetKey, setActiveSnippetKey] = useState("");
+  const lastAutoJumpRef = useRef("");
   const [searching, setSearching] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<KeywordSearchProgress | null>(null);
@@ -144,6 +156,44 @@ const KeywordSearchDialog = ({
   useEffect(() => {
     void useKeywordSearchStore.getState().hydrateSession();
   }, []);
+
+  useEffect(() => {
+    if (variant !== "reader" || !htmlBook?.rendition || !currentBook?.key) {
+      return;
+    }
+    const hash = window.location.hash || "";
+    const target = parseKeywordJumpFromHash(hash, currentBook.key);
+    if (!target) return;
+    const jumpKey = `${currentBook.key}|${target.chapter || ""}|${
+      target.keyword
+    }|${target.snippetText || ""}`;
+    if (lastAutoJumpRef.current === jumpKey) return;
+    let cancelled = false;
+    let attempts = 0;
+    const attempt = async () => {
+      attempts += 1;
+      const ok = await jumpToKeywordInBook({
+        htmlBook,
+        currentBook,
+        target,
+        keywords: [target.keyword],
+      });
+      if (cancelled) return;
+      if (ok) {
+        lastAutoJumpRef.current = jumpKey;
+        return;
+      }
+      if (attempts < 25) {
+        window.setTimeout(() => {
+          if (!cancelled) void attempt();
+        }, 400);
+      }
+    };
+    void attempt();
+    return () => {
+      cancelled = true;
+    };
+  }, [variant, currentBook, htmlBook]);
 
   useEffect(() => {
     const timer = window.setTimeout(persistSession, 250);
@@ -374,8 +424,39 @@ const KeywordSearchDialog = ({
     setTab("results");
   };
 
-  const handleOpenBook = async (hit: KeywordBookHit) => {
+  const handleOpenBook = async (
+    hit: KeywordBookHit,
+    keywordJump?: KeywordJumpTarget
+  ) => {
     try {
+      let target = keywordJump;
+      if (!target && hit.snippets?.length) {
+        const firstSnippet = hit.snippets[0];
+        const keywords = activeResult?.keywords || [];
+        target = {
+          bookKey: hit.bookKey,
+          keyword: resolveSnippetKeyword(firstSnippet, keywords),
+          chapter: firstSnippet.chapter,
+          snippetText: firstSnippet.text,
+        };
+      }
+      if (
+        variant === "reader" &&
+        currentBook?.key === hit.bookKey &&
+        target &&
+        htmlBook?.rendition
+      ) {
+        const ok = await jumpToKeywordInBook({
+          htmlBook,
+          currentBook,
+          target,
+          keywords: activeResult?.keywords || [target.keyword],
+        });
+        if (!ok) {
+          toast.error("没有在当前书籍正文中定位到该关键词");
+        }
+        return;
+      }
       let book = booksRef.current.find((item) => item.key === hit.bookKey);
       if (!book) {
         const rawBooks = await BookUtil.getAllBooks();
@@ -391,11 +472,85 @@ const KeywordSearchDialog = ({
       setReaderPinned(true);
       setReaderGlobalSearchOpen(true);
       persistSession();
-      await BookUtil.redirectBook(book as any, { openKeywordSearch: true });
+      await BookUtil.redirectBook(book as any, {
+        openKeywordSearch: true,
+        keywordJump: target,
+      });
     } catch (error) {
       console.error("打开书籍失败:", error);
       toast.error("打开书籍失败");
     }
+  };
+
+  const jumpInCurrentBook = async (
+    hit: KeywordBookHit,
+    target: KeywordJumpTarget,
+    keywords: string[]
+  ): Promise<boolean> => {
+    if (
+      variant !== "reader" ||
+      currentBook?.key !== hit.bookKey ||
+      !htmlBook?.rendition
+    ) {
+      return false;
+    }
+    const ok = await jumpToKeywordInBook({
+      htmlBook,
+      currentBook,
+      target,
+      keywords,
+    });
+    if (!ok) {
+      toast.error("没有在当前书籍正文中定位到该关键词");
+    }
+    return ok;
+  };
+
+  const handleOpenSnippet = async (
+    hit: KeywordBookHit,
+    snippet: KeywordSnippet,
+    index: number,
+    keywords: string[]
+  ) => {
+    const keyword = resolveSnippetKeyword(snippet, keywords);
+    const target: KeywordJumpTarget = {
+      bookKey: hit.bookKey,
+      keyword,
+      chapter: snippet.chapter,
+      snippetText: snippet.text,
+    };
+    const canJumpInCurrent =
+      variant === "reader" &&
+      currentBook?.key === hit.bookKey &&
+      Boolean(htmlBook?.rendition);
+    if (canJumpInCurrent) {
+      const ok = await jumpInCurrentBook(hit, target, keywords);
+      if (ok) {
+        setActiveSnippetKey(`${hit.bookKey}:${index}:${snippet.text}`);
+      }
+      return;
+    }
+    await handleOpenBook(hit, target);
+  };
+
+  const handleOpenKeyword = async (
+    hit: KeywordBookHit,
+    keyword: string,
+    keywords: string[]
+  ) => {
+    const target: KeywordJumpTarget = {
+      bookKey: hit.bookKey,
+      keyword,
+    };
+    const canJumpInCurrent =
+      variant === "reader" &&
+      currentBook?.key === hit.bookKey &&
+      Boolean(htmlBook?.rendition);
+    if (canJumpInCurrent) {
+      await jumpInCurrentBook(hit, target, keywords);
+      return;
+    }
+    await handleOpenBook(hit, target);
   };
 
   const handleClearIndex = async () => {
@@ -794,6 +949,21 @@ const KeywordSearchDialog = ({
                                   <td
                                     key={keyword}
                                     className={count > 0 ? "hit" : "zero"}
+                                    title={
+                                      count > 0
+                                        ? "点击跳转到该关键词的原文位置"
+                                        : undefined
+                                    }
+                                    onClick={
+                                      count > 0
+                                        ? () =>
+                                            void handleOpenKeyword(
+                                              hit,
+                                              keyword,
+                                              activeResult.keywords
+                                            )
+                                        : undefined
+                                    }
                                   >
                                     {count}
                                   </td>
@@ -852,9 +1022,24 @@ const KeywordSearchDialog = ({
                                 ([keyword, count]) => (
                                   <span
                                     className={`keyword-search-keyword-count ${
-                                      count > 0 ? "hit" : "zero"
+                                      count > 0 ? "hit clickable" : "zero"
                                     }`}
                                     key={keyword}
+                                    title={
+                                      count > 0
+                                        ? "点击跳转到该关键词的原文位置"
+                                        : undefined
+                                    }
+                                    onClick={
+                                      count > 0
+                                        ? () =>
+                                            void handleOpenKeyword(
+                                              hit,
+                                              keyword,
+                                              activeResult.keywords
+                                            )
+                                        : undefined
+                                    }
                                   >
                                     {keyword}
                                     <b>{count}</b> 次
@@ -864,22 +1049,54 @@ const KeywordSearchDialog = ({
                             </div>
                             {hit.snippets.length > 0 ? (
                               <div className="keyword-search-snippets">
-                                {hit.snippets.map((snippet, index) => (
-                                  <div
-                                    className="keyword-search-snippet"
-                                    key={`${snippet.chapter}-${index}`}
-                                  >
-                                    <div className="keyword-search-snippet-chapter">
-                                      {snippet.chapter}
+                                {hit.snippets.map((snippet, index) => {
+                                  const snippetKey = `${hit.bookKey}:${index}:${snippet.text}`;
+                                  return (
+                                    <div
+                                      className={`keyword-search-snippet clickable ${
+                                        activeSnippetKey === snippetKey
+                                          ? "active"
+                                          : ""
+                                      }`}
+                                      key={`${snippet.chapter}-${index}`}
+                                      role="button"
+                                      tabIndex={0}
+                                      title="点击跳转到原文位置"
+                                      onClick={() =>
+                                        void handleOpenSnippet(
+                                          hit,
+                                          snippet,
+                                          index,
+                                          activeResult.keywords
+                                        )
+                                      }
+                                      onKeyDown={(event) => {
+                                        if (
+                                          event.key === "Enter" ||
+                                          event.key === " "
+                                        ) {
+                                          event.preventDefault();
+                                          void handleOpenSnippet(
+                                            hit,
+                                            snippet,
+                                            index,
+                                            activeResult.keywords
+                                          );
+                                        }
+                                      }}
+                                    >
+                                      <div className="keyword-search-snippet-chapter">
+                                        {snippet.chapter}
+                                      </div>
+                                      <div className="keyword-search-snippet-text">
+                                        {renderHighlighted(
+                                          snippet.text,
+                                          activeResult.keywords
+                                        )}
+                                      </div>
                                     </div>
-                                    <div className="keyword-search-snippet-text">
-                                      {renderHighlighted(
-                                        snippet.text,
-                                        activeResult.keywords
-                                      )}
-                                    </div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             ) : null}
                           </div>

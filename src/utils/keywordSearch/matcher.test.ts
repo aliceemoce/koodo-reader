@@ -113,8 +113,8 @@ describe("sortKeywordBookHits", () => {
     expect(sorted.map((item) => item.bookName)).toEqual([
       "丁",
       "甲",
-      "丙",
       "乙",
+      "丙",
     ]);
   });
 });

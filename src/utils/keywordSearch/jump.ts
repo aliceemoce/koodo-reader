@@ -42,6 +42,7 @@ interface DomJumpCandidate {
   doc: Document;
   iframe: HTMLIFrameElement;
   score: number;
+  exact: boolean;
 }
 
 const BLOCK_TAG_PATTERN =
@@ -51,14 +52,15 @@ const findBestBlockElementInDocument = (
   doc: Document,
   keyword: string,
   snippetText?: string
-): { el: HTMLElement; score: number } | null => {
+): { el: HTMLElement; score: number; exact: boolean } | null => {
   const keywordLower = (keyword || "").toLocaleLowerCase();
   const targetNorm = normalizeForCompare(snippetText || "");
   if (!doc?.body) return null;
   const elements = Array.from(
     doc.querySelectorAll("p,li,blockquote,h1,h2,h3,h4,h5,h6,pre,div")
   ) as HTMLElement[];
-  let best: { el: HTMLElement; score: number } | null = null;
+  let best: { el: HTMLElement; score: number; exact: boolean } | null =
+    null;
   elements.forEach((el) => {
     const text = (el.textContent || "").trim();
     if (!text) return;
@@ -76,18 +78,32 @@ const findBestBlockElementInDocument = (
       return;
     }
     let score = 0;
+    let exact = false;
     if (targetNorm) {
       const norm = normalizeForCompare(text);
-      if (norm.includes(targetNorm) || targetNorm.includes(norm)) {
+      if (norm.includes(targetNorm)) {
         score += 400 + Math.min(norm.length, targetNorm.length);
+        exact = true;
+      } else if (
+        targetNorm.includes(norm) &&
+        norm.length >= Math.min(20, targetNorm.length * 0.6)
+      ) {
+        score += 400 + Math.min(norm.length, targetNorm.length);
+        exact = true;
       } else {
         score += countSharedBigrams(norm, targetNorm) * 8;
       }
     } else {
       score += 1;
+      exact = true;
     }
-    if (score > 0 && (!best || score > best.score)) {
-      best = { el, score };
+    if (
+      score > 0 &&
+      (!best ||
+        (exact && !best.exact) ||
+        (exact === best.exact && score > best.score))
+    ) {
+      best = { el, score, exact };
     }
   });
   return best;
@@ -119,6 +135,7 @@ const collectDomJumpCandidates = (
         doc,
         iframe,
         score: best.score,
+        exact: best.exact,
       });
     }
   });
@@ -172,6 +189,7 @@ const findChapterForTarget = async (
   entry: any;
   paragraphText: string;
   score: number;
+  exact: boolean;
 } | null> => {
   if (!Array.isArray(chapterDocList) || !chapterDocList.length) {
     return null;
@@ -211,6 +229,7 @@ const findChapterForTarget = async (
     entry: any;
     paragraphText: string;
     score: number;
+    exact: boolean;
   } | null = null;
   const offsets = [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8];
   const tried = new Set<number>();
@@ -228,22 +247,25 @@ const findChapterForTarget = async (
       snippetText || undefined
     );
     if (!candidate) continue;
+    const exact = snippetText ? candidate.exact : true;
     const score = snippetText ? candidate.score : 1;
-    if (
-      snippetText &&
-      candidate.score < 16
-    ) {
+    if (snippetText && !exact && candidate.score < 16) {
       continue;
     }
-    if (!best || score > best.score) {
+    if (
+      !best ||
+      (exact && !best.exact) ||
+      (exact === best.exact && score > best.score)
+    ) {
       best = {
         index,
         entry: chapterDocList[index],
         paragraphText: (candidate.el.textContent || "").trim(),
         score,
+        exact,
       };
     }
-    if (snippetText && candidate.score >= 500) {
+    if (exact) {
       break;
     }
   }
@@ -485,7 +507,7 @@ export const jumpToKeywordInBook = async (options: {
       const hasSnippet = Boolean(
         target.snippetText && normalizeForCompare(target.snippetText)
       );
-      if (!hasSnippet || bestCandidate.score >= 16) {
+      if (!hasSnippet || bestCandidate.exact) {
         scrollDomTargetIntoView(bestCandidate);
         highlightJumpTarget(bestCandidate, keyword, jumpStyle);
         return true;

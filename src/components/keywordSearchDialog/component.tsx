@@ -12,8 +12,8 @@ import {
   SavedKeywordSearch,
 } from "../../utils/keywordSearch/types";
 import {
+  DEFAULT_SNIPPET_LIMIT,
   getMatchedKeywordCount,
-  MAX_SNIPPETS,
   matchChaptersAgainstKeywords,
   parseKeywordQuery,
 } from "../../utils/keywordSearch/matcher";
@@ -480,6 +480,18 @@ const KeywordSearchDialog = ({
       setReaderPinned(true);
       setReaderGlobalSearchOpen(true);
       persistSession();
+      if (variant === "reader") {
+        const ref = String((book as any).format || "").toLowerCase();
+        const jumpParam = target
+          ? `&keywordJump=${encodeURIComponent(JSON.stringify(target))}`
+          : "";
+        const nextHash = `#/${ref}/${(book as any).key}?title=${encodeURIComponent(
+          (book as any).name || ""
+        )}&file=${(book as any).key}&keywordSearch=1${jumpParam}`;
+        window.location.href = `${window.location.href.split("#")[0]}${nextHash}`;
+        window.location.reload();
+        return;
+      }
       await BookUtil.redirectBook(book as any, {
         openKeywordSearch: true,
         keywordJump: target,
@@ -546,10 +558,22 @@ const KeywordSearchDialog = ({
     keyword: string,
     keywords: string[]
   ) => {
-    const target: KeywordJumpTarget = {
-      bookKey: hit.bookKey,
-      keyword,
-    };
+    const matchedSnippet = hit.snippets.find(
+      (snippet) =>
+        resolveSnippetKeyword(snippet, keywords).toLocaleLowerCase() ===
+        keyword.toLocaleLowerCase()
+    );
+    const target: KeywordJumpTarget = matchedSnippet
+      ? {
+          bookKey: hit.bookKey,
+          keyword,
+          chapter: matchedSnippet.chapter,
+          snippetText: matchedSnippet.text,
+        }
+      : {
+          bookKey: hit.bookKey,
+          keyword,
+        };
     const canJumpInCurrent =
       variant === "reader" &&
       currentBook?.key === hit.bookKey &&
@@ -562,11 +586,7 @@ const KeywordSearchDialog = ({
   };
 
   const loadMoreSnippets = async (hit: KeywordBookHit) => {
-    if (
-      !activeResult ||
-      hit.snippets.length > 3 ||
-      hit.totalHits <= hit.snippets.length
-    ) {
+    if (!activeResult || hit.snippets.length >= hit.totalHits) {
       return;
     }
     setSnippetLoadingBook(hit.bookKey);
@@ -583,7 +603,8 @@ const KeywordSearchDialog = ({
         chapters,
         activeResult.keywords,
         activeResult.matchMode,
-        MAX_SNIPPETS
+        Number.POSITIVE_INFINITY,
+        { sampleAll: true, includeOverlapping: true }
       );
       if (match.snippets.length <= hit.snippets.length) return;
       const updatedPayload: KeywordSearchResultPayload = {
@@ -596,8 +617,8 @@ const KeywordSearchDialog = ({
       };
       setActiveResult(updatedPayload);
     } catch (error) {
-      console.error("加载更多命中片段失败:", error);
-      toast.error("加载更多命中片段失败");
+      console.error("加载全部命中片段失败:", error);
+      toast.error("加载命中片段失败");
     } finally {
       setSnippetLoadingBook("");
     }
@@ -612,7 +633,7 @@ const KeywordSearchDialog = ({
       }));
       return;
     }
-    if (hit.snippets.length <= 3 && hit.totalHits > hit.snippets.length) {
+    if (hit.snippets.length < hit.totalHits) {
       await loadMoreSnippets(hit);
     }
     setExpandedBooks((prev) => ({
@@ -1178,10 +1199,10 @@ const KeywordSearchDialog = ({
                                     onClick={() => void handleToggleSnippets(hit)}
                                   >
                                     {snippetLoadingBook === hit.bookKey
-                                      ? "正在加载更多片段…"
+                                      ? "正在加载全部命中片段…"
                                       : expanded
                                         ? "收起命中片段"
-                                        : `展开更多命中片段（共 ${hit.totalHits} 次）`}
+                                        : `展开全部命中片段（共 ${hit.totalHits} 条）`}
                                   </button>
                                 ) : null}
                               </div>

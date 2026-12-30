@@ -6,11 +6,16 @@ import {
   KeywordSnippet,
 } from "./types";
 
-const MAX_KEYWORDS = 20;
+export const MAX_KEYWORDS = 20;
 const SNIPPET_CONTEXT_BEFORE = 48;
 const SNIPPET_CONTEXT_AFTER = 72;
-export const MAX_SNIPPETS = 20;
+export const DEFAULT_SNIPPET_LIMIT = 20;
 const SAMPLE_MATCHES_PER_KEYWORD = 20;
+
+export interface MatchSnippetOptions {
+  sampleAll?: boolean;
+  includeOverlapping?: boolean;
+}
 
 interface MatchPosition {
   index: number;
@@ -107,7 +112,8 @@ export const matchChaptersAgainstKeywords = (
   chapters: BookChapterText[],
   keywords: string[],
   mode: KeywordMatchMode,
-  maxSnippets: number = MAX_SNIPPETS
+  maxSnippets: number = DEFAULT_SNIPPET_LIMIT,
+  options: MatchSnippetOptions = {}
 ): ChapterMatchResult => {
   const keywordHits: Record<string, number> = {};
   for (const keyword of keywords) {
@@ -136,7 +142,9 @@ export const matchChaptersAgainstKeywords = (
       const { count, sample } = collectMatches(
         lowerNormalized,
         keyword,
-        SAMPLE_MATCHES_PER_KEYWORD
+        options.sampleAll
+          ? Number.MAX_SAFE_INTEGER
+          : SAMPLE_MATCHES_PER_KEYWORD
       );
       if (count === 0) continue;
       keywordHits[keyword] = (keywordHits[keyword] || 0) + count;
@@ -188,7 +196,7 @@ export const matchChaptersAgainstKeywords = (
     const overlaps = ranges.some(
       ([start, end]) => candidate.start < end && candidate.end > start
     );
-    if (overlaps) continue;
+    if (overlaps && !options.includeOverlapping) continue;
     const body = candidate.source
       .slice(candidate.start, candidate.end)
       .trim();

@@ -99,6 +99,15 @@ describe("matchChaptersAgainstKeywords", () => {
     expect(result.totalHits).toBe(30);
     expect(result.snippets.length).toBeGreaterThan(3);
     expect(result.snippets.length).toBeLessThanOrEqual(20);
+
+    const all = matchChaptersAgainstKeywords(
+      [{ label: "正文", text: longChapter }],
+      ["目标词"],
+      "any",
+      Number.POSITIVE_INFINITY,
+      { sampleAll: true, includeOverlapping: true }
+    );
+    expect(all.snippets).toHaveLength(30);
   });
 });
 

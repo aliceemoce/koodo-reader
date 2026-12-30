@@ -177,9 +177,13 @@ const KeywordSearchDialog = ({
 
   useEffect(() => {
     if (!isActive || tab !== "results" || !activeResult) return;
+    const targetScrollTop = useKeywordSearchStore.getState().scrollTop;
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = targetScrollTop;
+    }
     const frame = window.requestAnimationFrame(() => {
       if (bodyRef.current) {
-        bodyRef.current.scrollTop = useKeywordSearchStore.getState().scrollTop;
+        bodyRef.current.scrollTop = targetScrollTop;
       }
     });
     return () => window.cancelAnimationFrame(frame);
@@ -561,6 +565,7 @@ const KeywordSearchDialog = ({
           className="keyword-search-body"
           ref={bodyRef}
           onScroll={(event) => {
+            if (document.hidden) return;
             if (variant === "page" || variant === "dialog" || variant === "reader") {
               setScrollTop(event.currentTarget.scrollTop);
               if (sessionTimerRef.current) {

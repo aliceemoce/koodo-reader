@@ -5,6 +5,7 @@ import "./header.css";
 import SearchBox from "../../components/searchBox";
 import ImportLocal from "../../components/importLocal";
 import BookSourceDialog from "../../components/bookSourceDialog";
+import KeywordSearchDialog from "../../components/keywordSearchDialog";
 import {
   ConfigService,
   KookitConfig,
@@ -1076,6 +1077,7 @@ const Header = (props: HeaderProps) => {
         } as any)}
       />
       <BookSourceDialog />
+      <KeywordSearchDialog />
       <SupportDialog />
       <UpdateInfo />
     </div>

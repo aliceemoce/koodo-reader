@@ -824,6 +824,19 @@ class BookUtil {
       return null;
     }
   }
+  static async getAllBooks() {
+    if (isElectron) {
+      const ipcRenderer = window.electronAPI;
+      return await ipcRenderer.invoke("custom-database-command", {
+        query: `SELECT * FROM books`,
+        dbName: "books",
+        storagePath: getStorageLocation(),
+        executeType: "all",
+      });
+    } else {
+      return ((await DatabaseService.getAllRecords("books")) || []) as Book[];
+    }
+  }
   static async searchBooksByKeyword(keyword: string) {
     if (isElectron) {
       const ipcRenderer = window.electronAPI;

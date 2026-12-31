@@ -66,6 +66,9 @@ const renderHighlighted = (text: string, keywords: string[]) => {
   );
 };
 
+const keywordChipKey = (keyword: string): string =>
+  String(keyword || "").trim().toLocaleLowerCase();
+
 const formatTime = (timestamp: number) => {
   try {
     return new Date(timestamp).toLocaleString("zh-CN", {
@@ -139,6 +142,9 @@ const KeywordSearchDialog = ({
   const [autoSaved, setAutoSaved] = useState(false);
   const [aiKeywordLoading, setAiKeywordLoading] = useState(false);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
+  const [disabledKeywords, setDisabledKeywords] = useState<Set<string>>(
+    () => new Set()
+  );
   const [clearingIndex, setClearingIndex] = useState(false);
   const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -283,6 +289,15 @@ const KeywordSearchDialog = ({
   }, []);
 
   useEffect(() => {
+    const present = new Set(parseKeywordQuery(query).map(keywordChipKey));
+    setDisabledKeywords((prev) => {
+      if (!prev.size) return prev;
+      const next = new Set(Array.from(prev).filter((item) => present.has(item)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [query]);
+
+  useEffect(() => {
     if (!isDialog || !isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -317,7 +332,14 @@ const KeywordSearchDialog = ({
       setStopping(true);
       return;
     }
-    const keywords = parseKeywordQuery(query);
+    const parsedKeywords = parseKeywordQuery(query);
+    const keywords = parsedKeywords.filter(
+      (keyword) => !disabledKeywords.has(keywordChipKey(keyword))
+    );
+    if (parsedKeywords.length > 0 && keywords.length === 0) {
+      toast.error("请至少启用一个关键词");
+      return;
+    }
     if (keywords.length === 0) {
       toast.error("请输入至少一个关键词");
       inputRef.current?.focus();
@@ -549,6 +571,7 @@ const KeywordSearchDialog = ({
       stats: item.stats,
     };
     setQuery(item.query);
+    setDisabledKeywords(new Set());
     setMatchMode(item.matchMode);
     setActiveResult(payload);
     setAiSummary("");
@@ -556,6 +579,40 @@ const KeywordSearchDialog = ({
     setProgress(null);
     setAutoSaved(true);
     setTab("results");
+  };
+
+  const handleToggleKeyword = (keyword: string) => {
+    if (searching) return;
+    const key = keywordChipKey(keyword);
+    setDisabledKeywords((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
+
+  const handleViewSavedKeyword = (keyword: string) => {
+    const target = keywordChipKey(keyword);
+    const single =
+      savedSearches.find(
+        (item) =>
+          item.kind !== "combination" &&
+          (item.keywords?.length || 0) === 1 &&
+          keywordChipKey(item.keywords[0]) === target
+      ) ||
+      savedSearches.find((item) => keywordChipKey(item.query) === target);
+    if (single) {
+      handleViewSaved(single);
+      return;
+    }
+    setQuery(keyword);
+    setDisabledKeywords(new Set());
+    setTab("results");
+    toast(`已填入关键词：${keyword}`);
   };
 
   const handleOpenBook = async (
@@ -796,7 +853,8 @@ const KeywordSearchDialog = ({
     );
   }
 
-  const keywords = activeResult?.keywords || parseKeywordQuery(query);
+  const parsedQuery = parseKeywordQuery(query);
+  const keywords = activeResult?.keywords || parsedQuery;
   const percent =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.current / progress.total) * 100))
@@ -896,11 +954,24 @@ const KeywordSearchDialog = ({
               </div>
             </div>
             <div className="keyword-search-token-preview">
-              {parseKeywordQuery(query).map((keyword) => (
-                <span className="keyword-search-token" key={keyword}>
-                  {keyword}
-                </span>
-              ))}
+              {parsedQuery.map((keyword) => {
+                const disabled = disabledKeywords.has(keywordChipKey(keyword));
+                return (
+                  <button
+                    type="button"
+                    className={`keyword-search-token keyword-search-token-button${
+                      disabled ? " disabled" : ""
+                    }`}
+                    key={keyword}
+                    aria-pressed={!disabled}
+                    title={disabled ? "点击启用该关键词" : "点击停用该关键词"}
+                    disabled={searching}
+                    onClick={() => handleToggleKeyword(keyword)}
+                  >
+                    {keyword}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div className="keyword-search-literal-note">
@@ -972,9 +1043,16 @@ const KeywordSearchDialog = ({
                     <div className="keyword-search-saved-main">
                       <div className="keyword-search-saved-query">
                         {item.keywords.map((keyword) => (
-                          <span className="keyword-search-token" key={keyword}>
+                          <button
+                            type="button"
+                            className="keyword-search-token keyword-search-token-button"
+                            key={keyword}
+                            title="点击直接查看该关键词的已保存结果"
+                            disabled={searching}
+                            onClick={() => handleViewSavedKeyword(keyword)}
+                          >
                             {keyword}
-                          </span>
+                          </button>
                         ))}
                         {item.keywords.length > 1 && (
                           <span className="keyword-search-mode-tag">

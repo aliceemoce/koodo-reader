@@ -1062,6 +1062,68 @@
   display: none;
 }
 
+.keyword-search-tag-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.keyword-search-tag-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 24px;
+  color: #6b7280;
+  white-space: nowrap;
+}
+.keyword-search-tag-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  max-height: 84px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.keyword-search-tag-empty {
+  font-size: 12px;
+  line-height: 24px;
+  color: #9ca3af;
+}
+.keyword-search-token-button.active,
+.keyword-search-tag-button.active {
+  background: var(--kw-accent, #3b82f6);
+  color: #ffffff;
+  border-color: var(--kw-accent, #3b82f6);
+}
+.keyword-search-token-button.active:hover:not(:disabled) {
+  background: var(--kw-accent, #3b82f6);
+  color: #ffffff;
+  border-color: var(--kw-accent, #3b82f6);
+  opacity: 0.92;
+}
+.keyword-search-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 0 4px;
+}
+.keyword-search-book {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+.keyword-search-saved-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
+}
+.keyword-search-reader-panel .keyword-search-tag-row {
+  margin-top: 6px;
+  gap: 6px;
+}
+.keyword-search-reader-panel .keyword-search-tag-list {
+  max-height: 52px;
+}
+
 .keyword-search-mining-panel {
   margin: 0;
   padding: 14px 22px 12px;

@@ -16,7 +16,7 @@ import {
   KeywordSearchProgress,
   KeywordSearchResultPayload,
   KeywordSnippet,
-  SavedKeywordSearch,
+  SavedKeywordSearchSummary,
 } from "../../utils/keywordSearch/types";
 import {
   DEFAULT_SNIPPET_LIMIT,
@@ -31,10 +31,12 @@ import {
 } from "../../utils/keywordSearch/extract";
 import {
   deleteSavedKeywordSearch,
-  listSavedKeywordSearches,
+  getSavedKeywordSearchRecord,
+  listSavedKeywordSearchSummaries,
   saveCombinedKeywordSearch,
   saveKeywordSearchMany,
   saveKeywordSearchSession,
+  toSavedKeywordSearchSummary,
 } from "../../utils/keywordSearch/storage";
 import { clearUnifiedCorpus } from "../../utils/keywordSearch/corpus";
 import {
@@ -86,6 +88,24 @@ const keywordChipKey = (keyword: string): string =>
     .trim()
     .toLocaleLowerCase();
 
+const INITIAL_VISIBLE_RESULTS = 30;
+const RESULTS_CHUNK_SIZE = 30;
+const INITIAL_VISIBLE_SAVED = 40;
+const SAVED_CHUNK_SIZE = 40;
+const MAX_KEYWORD_TAGS = 120;
+
+/** 点击历史标签：未加入搜索框则加入，已加入则移除，可连续累积多个关键词。 */
+const toggleKeywordInQuery = (query: string, keyword: string): string => {
+  const target = keywordChipKey(keyword);
+  if (!target) return query;
+  const current = parseKeywordQuery(query);
+  const exists = current.some((item) => keywordChipKey(item) === target);
+  const next = exists
+    ? current.filter((item) => keywordChipKey(item) !== target)
+    : [...current, String(keyword || "").trim()];
+  return next.join(" ");
+};
+
 const formatPercent = (value: number): string =>
   `${Math.round(Math.max(0, Number(value) || 0) * 100)}%`;
 
@@ -113,9 +133,9 @@ const formatTime = (timestamp: number) => {
 };
 
 const mergeSavedRecords = (
-  prev: SavedKeywordSearch[],
-  records: SavedKeywordSearch[]
-): SavedKeywordSearch[] => {
+  prev: SavedKeywordSearchSummary[],
+  records: SavedKeywordSearchSummary[]
+): SavedKeywordSearchSummary[] => {
   const ids = new Set(records.map((item) => item.id));
   const merged = [...records, ...prev.filter((item) => !ids.has(item.id))];
   return merged.sort(
@@ -140,6 +160,8 @@ const KeywordSearchDialog = ({
   const setMatchMode = useKeywordSearchStore((s) => s.setMatchMode);
   const activeResult = useKeywordSearchStore((s) => s.activeResult);
   const setActiveResult = useKeywordSearchStore((s) => s.setActiveResult);
+  const activeResultId = useKeywordSearchStore((s) => s.activeResultId);
+  const setActiveResultId = useKeywordSearchStore((s) => s.setActiveResultId);
   const tab = useKeywordSearchStore((s) => s.tab);
   const setTab = useKeywordSearchStore((s) => s.setTab);
   const resultView = useKeywordSearchStore((s) => s.resultView);
@@ -164,14 +186,20 @@ const KeywordSearchDialog = ({
   const [searching, setSearching] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [progress, setProgress] = useState<KeywordSearchProgress | null>(null);
-  const [savedSearches, setSavedSearches] = useState<SavedKeywordSearch[]>([]);
+  const [savedSearches, setSavedSearches] = useState<
+    SavedKeywordSearchSummary[]
+  >([]);
   const [savedLoading, setSavedLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [autoSaved, setAutoSaved] = useState(false);
   const [aiKeywordLoading, setAiKeywordLoading] = useState(false);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
-  const [disabledKeywords, setDisabledKeywords] = useState<Set<string>>(
-    () => new Set()
+  const [viewingSavedId, setViewingSavedId] = useState("");
+  const [visibleResultCount, setVisibleResultCount] = useState(
+    INITIAL_VISIBLE_RESULTS
+  );
+  const [visibleSavedCount, setVisibleSavedCount] = useState(
+    INITIAL_VISIBLE_SAVED
   );
   const [clearingIndex, setClearingIndex] = useState(false);
   const [miningOpen, setMiningOpen] = useState(false);
@@ -191,6 +219,8 @@ const KeywordSearchDialog = ({
   const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const resultMoreRef = useRef<HTMLDivElement | null>(null);
+  const savedMoreRef = useRef<HTMLDivElement | null>(null);
   const booksRef = useRef<KeywordSearchBook[]>([]);
   const sessionTimerRef = useRef<number | null>(null);
 
@@ -204,7 +234,9 @@ const KeywordSearchDialog = ({
     void saveKeywordSearchSession({
       query: snapshot.query,
       matchMode: snapshot.matchMode,
-      activeResult: snapshot.activeResult,
+      // 有已保存记录 id 时只存 id，恢复时按 id 读回，避免整包结果反复写入 IndexedDB
+      activeResult: snapshot.activeResultId ? null : snapshot.activeResult,
+      activeResultId: snapshot.activeResultId,
       tab: snapshot.tab,
       resultView: snapshot.resultView,
       aiSummary: snapshot.aiSummary,
@@ -215,7 +247,7 @@ const KeywordSearchDialog = ({
   const refreshSavedSearches = useCallback(async () => {
     setSavedLoading(true);
     try {
-      const list = await listSavedKeywordSearches();
+      const list = await listSavedKeywordSearchSummaries();
       setSavedSearches(list);
     } catch (error) {
       console.error("读取已保存搜索失败:", error);
@@ -277,6 +309,7 @@ const KeywordSearchDialog = ({
     query,
     matchMode,
     activeResult,
+    activeResultId,
     tab,
     resultView,
     aiSummary,
@@ -327,15 +360,31 @@ const KeywordSearchDialog = ({
   }, []);
 
   useEffect(() => {
-    const present = new Set(parseKeywordQuery(query).map(keywordChipKey));
-    setDisabledKeywords((prev) => {
-      if (!prev.size) return prev;
-      const next = new Set(
-        Array.from(prev).filter((item) => present.has(item))
-      );
-      return next.size === prev.size ? prev : next;
-    });
-  }, [query]);
+    if (tab === "saved") {
+      setVisibleSavedCount(INITIAL_VISIBLE_SAVED);
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "saved") return;
+    const node = savedMoreRef.current;
+    if (!node) return;
+    const total = savedSearches.length;
+    if (visibleSavedCount >= total) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleSavedCount((count) =>
+            Math.min(total, count + SAVED_CHUNK_SIZE)
+          );
+        }
+      },
+      { root: bodyRef.current, rootMargin: "240px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [tab, savedSearches.length, visibleSavedCount]);
 
   useEffect(() => {
     if (!isDialog || !isOpen) return;
@@ -373,27 +422,19 @@ const KeywordSearchDialog = ({
       return;
     }
     const parsedKeywords = parseKeywordQuery(query);
-    const keywords = overrideKeywords?.length
-      ? overrideKeywords
-      : parsedKeywords.filter(
-          (keyword) => !disabledKeywords.has(keywordChipKey(keyword))
-        );
-    if (!overrideKeywords?.length) {
-      if (parsedKeywords.length > 0 && keywords.length === 0) {
-        toast.error("请至少启用一个关键词");
-        return;
-      }
-      if (keywords.length === 0) {
-        toast.error("请输入至少一个关键词");
-        inputRef.current?.focus();
-        return;
-      }
+    const keywords = overrideKeywords?.length ? overrideKeywords : parsedKeywords;
+    if (!overrideKeywords?.length && keywords.length === 0) {
+      toast.error("请输入至少一个关键词");
+      inputRef.current?.focus();
+      return;
     }
     const previousResult = useKeywordSearchStore.getState().activeResult;
     if (previousResult && !autoSaved) {
       try {
         const records = await saveKeywordSearchMany([previousResult]);
-        setSavedSearches((prev) => mergeSavedRecords(prev, records));
+        setSavedSearches((prev) =>
+          mergeSavedRecords(prev, records.map(toSavedKeywordSearchSummary))
+        );
       } catch (error) {
         console.error("保留上一次搜索结果失败:", error);
       }
@@ -401,6 +442,7 @@ const KeywordSearchDialog = ({
 
     resetForNewSearch();
     setExpandedBooks({});
+    setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
     setAutoSaved(false);
     setProgress(null);
     setSearching(true);
@@ -414,7 +456,7 @@ const KeywordSearchDialog = ({
       payload: KeywordSearchResultPayload,
       meta: { completed: boolean; cancelled: boolean },
       keywordPayloads?: KeywordSearchResultPayload[]
-    ): Promise<boolean> => {
+    ): Promise<string | null> => {
       latestSnapshot = payload;
       const task = saveQueue.then(async () => {
         try {
@@ -437,15 +479,20 @@ const KeywordSearchDialog = ({
           const merged = combinedRecord
             ? [combinedRecord, ...records]
             : records;
-          setSavedSearches((prev) => mergeSavedRecords(prev, merged));
-          return merged.length > 0;
+          setSavedSearches((prev) =>
+            mergeSavedRecords(
+              prev,
+              merged.map(toSavedKeywordSearchSummary)
+            )
+          );
+          return combinedRecord?.id || records[0]?.id || null;
         } catch (error) {
           console.error("自动保存搜索进度失败:", error);
           if (!saveErrorNotified) {
             saveErrorNotified = true;
             toast.error("自动保存搜索结果失败");
           }
-          return false;
+          return null;
         }
       });
       saveQueue = task;
@@ -502,7 +549,7 @@ const KeywordSearchDialog = ({
         results: result.results,
         stats: result.stats,
       };
-      const finalSaved = await upsertRecord(
+      const finalRecordId = await upsertRecord(
         payload,
         {
           completed: !result.cancelled,
@@ -511,8 +558,9 @@ const KeywordSearchDialog = ({
         result.keywordResults
       );
       setActiveResult(payload);
-      setAutoSaved(finalSaved);
-      const savedSuffix = finalSaved ? "，已自动保存" : "";
+      setActiveResultId(finalRecordId);
+      setAutoSaved(Boolean(finalRecordId));
+      const savedSuffix = finalRecordId ? "，已自动保存" : "";
       if (result.cancelled) {
         toast(
           `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本${savedSuffix}`
@@ -580,10 +628,17 @@ const KeywordSearchDialog = ({
     setSaving(true);
     try {
       const saveMeta = { updatedAt: Date.now(), completed: true };
+      let savedId: string | null = null;
       if (activeResult.keywords.length > 1) {
-        await saveCombinedKeywordSearch(activeResult, saveMeta);
+        const combined = await saveCombinedKeywordSearch(
+          activeResult,
+          saveMeta
+        );
+        savedId = combined?.id || null;
       }
-      await saveKeywordSearchMany([activeResult], saveMeta);
+      const records = await saveKeywordSearchMany([activeResult], saveMeta);
+      if (!savedId) savedId = records[0]?.id || null;
+      setActiveResultId(savedId);
       await refreshSavedSearches();
       setAutoSaved(true);
       toast.success("搜索结果已保存");
@@ -606,56 +661,46 @@ const KeywordSearchDialog = ({
     }
   };
 
-  const handleViewSaved = (item: SavedKeywordSearch) => {
-    const payload: KeywordSearchResultPayload = {
-      query: item.query,
-      keywords: item.keywords,
-      matchMode: item.matchMode,
-      results: item.results,
-      stats: item.stats,
-    };
-    setQuery(item.query);
-    setDisabledKeywords(new Set());
-    setMatchMode(item.matchMode);
-    setActiveResult(payload);
-    setAiSummary("");
-    setScrollTop(0);
-    setProgress(null);
-    setAutoSaved(true);
-    setTab("results");
-  };
-
-  const handleToggleKeyword = (keyword: string) => {
-    if (searching) return;
-    const key = keywordChipKey(keyword);
-    setDisabledKeywords((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) {
-        next.delete(key);
-      } else {
-        next.add(key);
+  const handleViewSaved = async (item: SavedKeywordSearchSummary) => {
+    if (searching || viewingSavedId) return;
+    setViewingSavedId(item.id);
+    try {
+      const record = await getSavedKeywordSearchRecord(item.id);
+      if (!record) {
+        toast.error("找不到该已保存的搜索结果");
+        await refreshSavedSearches();
+        return;
       }
-      return next;
-    });
+      const payload: KeywordSearchResultPayload = {
+        query: record.query,
+        keywords: record.keywords,
+        matchMode: record.matchMode,
+        results: record.results,
+        stats: record.stats,
+      };
+      setQuery(record.query);
+      setMatchMode(record.matchMode);
+      setActiveResult(payload);
+      setActiveResultId(record.id);
+      setAiSummary("");
+      setScrollTop(0);
+      setProgress(null);
+      setAutoSaved(true);
+      setExpandedBooks({});
+      setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
+      setTab("results");
+    } catch (error) {
+      console.error("查看已保存搜索结果失败:", error);
+      toast.error("查看已保存搜索结果失败");
+    } finally {
+      setViewingSavedId("");
+    }
   };
 
-  const handleViewSavedKeyword = (keyword: string) => {
-    const target = keywordChipKey(keyword);
-    const single =
-      savedSearches.find(
-        (item) =>
-          item.kind !== "combination" &&
-          (item.keywords?.length || 0) === 1 &&
-          keywordChipKey(item.keywords[0]) === target
-      ) || savedSearches.find((item) => keywordChipKey(item.query) === target);
-    if (single) {
-      handleViewSaved(single);
-      return;
-    }
-    setQuery(keyword);
-    setDisabledKeywords(new Set());
-    setTab("results");
-    toast(`已填入关键词：${keyword}`);
+  const handleToggleKeywordTag = (keyword: string) => {
+    if (searching) return;
+    const current = useKeywordSearchStore.getState().query;
+    setQuery(toggleKeywordInQuery(current, keyword));
   };
 
   const handleToggleMiningPanel = () => {
@@ -782,7 +827,6 @@ const KeywordSearchDialog = ({
       return;
     }
     setQuery(chosen.join(" "));
-    setDisabledKeywords(new Set());
     setMatchMode("any");
     setTab("results");
     await handleSearch(chosen);
@@ -816,6 +860,34 @@ const KeywordSearchDialog = ({
       },
     };
   }, [activeResult, blockedBookKeys]);
+
+  const displayResultKey = displayResult
+    ? `${displayResult.query}|${displayResult.matchMode}|${displayResult.stats.totalBooks}|${displayResult.stats.scannedBooks}|${displayResult.results.length}`
+    : "";
+  useEffect(() => {
+    setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
+  }, [displayResultKey]);
+
+  useEffect(() => {
+    if (tab !== "results" || !displayResult) return;
+    const node = resultMoreRef.current;
+    if (!node) return;
+    const total = displayResult.results.length;
+    if (visibleResultCount >= total) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleResultCount((count) =>
+            Math.min(total, count + RESULTS_CHUNK_SIZE)
+          );
+        }
+      },
+      { root: bodyRef.current, rootMargin: "320px 0px" }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [tab, displayResult, visibleResultCount, resultView]);
 
   const handleOpenBook = async (
     hit: KeywordBookHit,
@@ -1057,6 +1129,26 @@ const KeywordSearchDialog = ({
 
   const parsedQuery = parseKeywordQuery(query);
   const keywords = activeResult?.keywords || parsedQuery;
+  const savedKeywordTags: string[] = [];
+  {
+    const seenTags = new Set<string>();
+    for (const item of savedSearches) {
+      for (const keyword of item.keywords || []) {
+        const text = String(keyword || "").trim();
+        const key = keywordChipKey(text);
+        if (!text || !key || seenTags.has(key)) continue;
+        seenTags.add(key);
+        savedKeywordTags.push(text);
+        if (savedKeywordTags.length >= MAX_KEYWORD_TAGS) break;
+      }
+      if (savedKeywordTags.length >= MAX_KEYWORD_TAGS) break;
+    }
+  }
+  const resultList = displayResult?.results || [];
+  const visibleResults = resultList.slice(0, visibleResultCount);
+  const hasMoreResults = visibleResults.length < resultList.length;
+  const visibleSavedSearches = savedSearches.slice(0, visibleSavedCount);
+  const hasMoreSaved = visibleSavedSearches.length < savedSearches.length;
   const percent =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.current / progress.total) * 100))
@@ -1133,6 +1225,41 @@ const KeywordSearchDialog = ({
             {miningOpen ? "✦ 收起 AI 找词" : "✦ AI 找词与统计"}
           </button>
         </div>
+        <div className="keyword-search-tag-row">
+          <span className="keyword-search-tag-label">历史关键词</span>
+          <div className="keyword-search-tag-list">
+            {savedKeywordTags.length > 0 ? (
+              savedKeywordTags.map((keyword) => {
+                const active = parsedQuery.some(
+                  (item) => keywordChipKey(item) === keywordChipKey(keyword)
+                );
+                return (
+                  <button
+                    type="button"
+                    key={keywordChipKey(keyword)}
+                    className={`keyword-search-token keyword-search-token-button keyword-search-tag-button${
+                      active ? " active" : ""
+                    }`}
+                    aria-pressed={active}
+                    title={
+                      active
+                        ? "点击从搜索框移除该关键词"
+                        : "点击添加到搜索框，可连续点击多个标签组合多个关键词"
+                    }
+                    disabled={searching}
+                    onClick={() => handleToggleKeywordTag(keyword)}
+                  >
+                    {keyword}
+                  </button>
+                );
+              })
+            ) : (
+              <span className="keyword-search-tag-empty">
+                搜索过的关键词会显示在这里，点击标签即可加入搜索框，可连续点击多个标签
+              </span>
+            )}
+          </div>
+        </div>
         <div className="keyword-search-options-row">
           <div className="keyword-search-mode-group">
             <span className="keyword-search-option-label">组合方式</span>
@@ -1156,24 +1283,18 @@ const KeywordSearchDialog = ({
             </div>
           </div>
           <div className="keyword-search-token-preview">
-            {parsedQuery.map((keyword) => {
-              const disabled = disabledKeywords.has(keywordChipKey(keyword));
-              return (
-                <button
-                  type="button"
-                  className={`keyword-search-token keyword-search-token-button${
-                    disabled ? " disabled" : ""
-                  }`}
-                  key={keyword}
-                  aria-pressed={!disabled}
-                  title={disabled ? "点击启用该关键词" : "点击停用该关键词"}
-                  disabled={searching}
-                  onClick={() => handleToggleKeyword(keyword)}
-                >
-                  {keyword}
-                </button>
-              );
-            })}
+            {parsedQuery.map((keyword) => (
+              <button
+                type="button"
+                className="keyword-search-token keyword-search-token-button"
+                key={keyword}
+                title="点击从搜索框移除该关键词"
+                disabled={searching}
+                onClick={() => handleToggleKeywordTag(keyword)}
+              >
+                {keyword} ×
+              </button>
+            ))}
           </div>
         </div>
         <div className="keyword-search-literal-note">
@@ -1459,58 +1580,94 @@ const KeywordSearchDialog = ({
                 </div>
               </div>
             ) : (
-              savedSearches.map((item) => (
-                <div className="keyword-search-saved-item" key={item.id}>
-                  <div className="keyword-search-saved-main">
-                    <div className="keyword-search-saved-query">
-                      {item.keywords.map((keyword) => (
-                        <button
-                          type="button"
-                          className="keyword-search-token keyword-search-token-button"
-                          key={keyword}
-                          title="点击直接查看该关键词的已保存结果"
-                          disabled={searching}
-                          onClick={() => handleViewSavedKeyword(keyword)}
-                        >
-                          {keyword}
-                        </button>
-                      ))}
-                      {item.keywords.length > 1 && (
-                        <span className="keyword-search-mode-tag">
-                          {item.matchMode === "all" ? "全部命中" : "任意命中"}
-                        </span>
-                      )}
+              <>
+                {visibleSavedSearches.map((item) => (
+                  <div className="keyword-search-saved-item" key={item.id}>
+                    <div className="keyword-search-saved-main">
+                      <div className="keyword-search-saved-query">
+                        {item.keywords.map((keyword) => {
+                          const active = parsedQuery.some(
+                            (token) =>
+                              keywordChipKey(token) === keywordChipKey(keyword)
+                          );
+                          return (
+                            <button
+                              type="button"
+                              className={`keyword-search-token keyword-search-token-button${
+                                active ? " active" : ""
+                              }`}
+                              key={keyword}
+                              title={
+                                active
+                                  ? "点击从搜索框移除该关键词"
+                                  : "点击添加到搜索框，可连续点击多个标签组合多个关键词"
+                              }
+                              disabled={searching}
+                              onClick={() => handleToggleKeywordTag(keyword)}
+                            >
+                              {keyword}
+                            </button>
+                          );
+                        })}
+                        {item.keywords.length > 1 && (
+                          <span className="keyword-search-mode-tag">
+                            {item.matchMode === "all"
+                              ? "全部命中"
+                              : "任意命中"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="keyword-search-saved-meta">
+                        {formatTime(item.updatedAt ?? item.createdAt)} · 命中{" "}
+                        {item.stats.matchedBooks} 本 · 共 {item.stats.totalHits}{" "}
+                        次 · 扫描 {item.stats.scannedBooks}/
+                        {item.stats.totalBooks} 本
+                        {item.completed === false
+                          ? item.cancelled
+                            ? " · 已停止（保留已扫描结果）"
+                            : " · 未完成（已保留进度）"
+                          : ""}
+                      </div>
                     </div>
-                    <div className="keyword-search-saved-meta">
-                      {formatTime(item.updatedAt ?? item.createdAt)} · 命中{" "}
-                      {item.stats.matchedBooks} 本 · 共 {item.stats.totalHits}{" "}
-                      次 · 扫描 {item.stats.scannedBooks}/
-                      {item.stats.totalBooks} 本
-                      {item.completed === false
-                        ? item.cancelled
-                          ? " · 已停止（保留已扫描结果）"
-                          : " · 未完成（已保留进度）"
-                        : ""}
+                    <div className="keyword-search-saved-actions">
+                      <button
+                        type="button"
+                        className="keyword-search-btn small primary"
+                        onClick={() => void handleViewSaved(item)}
+                        disabled={searching || Boolean(viewingSavedId)}
+                      >
+                        {viewingSavedId === item.id ? "正在打开…" : "查看"}
+                      </button>
+                      <button
+                        type="button"
+                        className="keyword-search-btn small ghost"
+                        onClick={() => void handleDeleteSaved(item.id)}
+                      >
+                        删除
+                      </button>
                     </div>
                   </div>
-                  <div className="keyword-search-saved-actions">
-                    <button
-                      type="button"
-                      className="keyword-search-btn small primary"
-                      onClick={() => handleViewSaved(item)}
-                    >
-                      查看
-                    </button>
+                ))}
+                {hasMoreSaved ? (
+                  <div className="keyword-search-load-more" ref={savedMoreRef}>
                     <button
                       type="button"
                       className="keyword-search-btn small ghost"
-                      onClick={() => void handleDeleteSaved(item.id)}
+                      onClick={() =>
+                        setVisibleSavedCount((count) =>
+                          Math.min(
+                            savedSearches.length,
+                            count + SAVED_CHUNK_SIZE
+                          )
+                        )
+                      }
                     >
-                      删除
+                      显示更多已保存结果（已显示 {visibleSavedSearches.length} / 共{" "}
+                      {savedSearches.length} 条）
                     </button>
                   </div>
-                </div>
-              ))
+                ) : null}
+              </>
             )}
           </div>
         ) : (
@@ -1654,9 +1811,11 @@ const KeywordSearchDialog = ({
                       。可尝试切换为“包含任意关键词”，或减少关键词数量。
                     </div>
                   </div>
-                ) : resultView === "matrix" ? (
-                  <div className="keyword-search-matrix-wrap">
-                    <table className="keyword-search-matrix">
+                ) : (
+                  <>
+                    {resultView === "matrix" ? (
+                      <div className="keyword-search-matrix-wrap">
+                        <table className="keyword-search-matrix">
                       <thead>
                         <tr>
                           <th>排名</th>
@@ -1670,7 +1829,7 @@ const KeywordSearchDialog = ({
                         </tr>
                       </thead>
                       <tbody>
-                        {displayResult.results.map((hit, index) => (
+                        {visibleResults.map((hit, index) => (
                           <tr key={hit.bookKey}>
                             <td className="keyword-search-matrix-rank">
                               {index + 1}
@@ -1731,7 +1890,7 @@ const KeywordSearchDialog = ({
                   </div>
                 ) : (
                   <div className="keyword-search-results">
-                    {displayResult.results.map((hit) => {
+                    {visibleResults.map((hit) => {
                       const expanded = Boolean(expandedBooks[hit.bookKey]);
                       const visibleSnippets = expanded
                         ? hit.snippets
@@ -1873,6 +2032,30 @@ const KeywordSearchDialog = ({
                       );
                     })}
                   </div>
+                )}
+                    {hasMoreResults ? (
+                      <div
+                        className="keyword-search-load-more"
+                        ref={resultMoreRef}
+                      >
+                        <button
+                          type="button"
+                          className="keyword-search-btn small ghost"
+                          onClick={() =>
+                            setVisibleResultCount((count) =>
+                              Math.min(
+                                resultList.length,
+                                count + RESULTS_CHUNK_SIZE
+                              )
+                            )
+                          }
+                        >
+                          继续显示更多书籍（已显示 {visibleResults.length} / 共{" "}
+                          {resultList.length} 本）
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </>
             ) : searching ? null : (

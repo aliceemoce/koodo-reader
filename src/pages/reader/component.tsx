@@ -1,4 +1,5 @@
 import { useLatest } from "../../utils/hooks/useLatest";
+import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import React, { useEffect, useRef, useState } from "react";
 import SettingPanel from "../../containers/panels/settingPanel";
@@ -462,12 +463,29 @@ const Reader = () => {
     pageY <= QUICK_BUTTON_EDGE_DISTANCE ||
     window.innerHeight - pageY <= QUICK_BUTTON_EDGE_DISTANCE;
 
+  const location = useLocation();
+  const routeBookKey = (() => {
+    const pathname = location.pathname || "";
+    const segments = pathname.split("/").filter(Boolean);
+    if (!segments.length) return "";
+    try {
+      return decodeURIComponent(segments[segments.length - 1]);
+    } catch (error) {
+      return segments[segments.length - 1];
+    }
+  })();
+  const loadedBookKeyRef = useRef("");
   useEffect(() => {
+    if (!routeBookKey || loadedBookKeyRef.current === routeBookKey) return;
+    const previousKey = loadedBookKeyRef.current;
+    loadedBookKeyRef.current = routeBookKey;
+    let cancelled = false;
     const run = async () => {
-      let url = document.location.href;
-      let firstIndexOfQuestion = url.indexOf("?");
-      let lastIndexOfSlash = url.lastIndexOf("/", firstIndexOfQuestion);
-      let key = url.substring(lastIndexOfSlash + 1, firstIndexOfQuestion);
+      const key = routeBookKey;
+      if (previousKey) {
+        readingTimeUtilRef.current?.stop();
+        updateState({ totalDuration: 0, currentDuration: 0 });
+      }
       if (ConfigService.getAllListConfig("seperateStyleBooks").includes(key)) {
         window.currentBookKey = key;
         propsRef.current.handleBackgroundColor(
@@ -490,6 +508,7 @@ const Reader = () => {
         await propsRef.current.handleFetchUserInfo();
       }
       DatabaseService.getRecord(key, "books").then((book: Book | null) => {
+        if (cancelled) return;
         book = book || JSON.parse(ConfigService.getItem("tempBook") || "{}");
         if (!book) return;
 
@@ -528,8 +547,11 @@ const Reader = () => {
       });
     };
     run();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [routeBookKey]);
 
   useEffect(() => {
     if (ConfigService.getReaderConfig("isMergeWord") === "yes") {

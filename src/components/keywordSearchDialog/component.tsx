@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import BookUtil from "../../utils/file/bookUtil";
@@ -108,6 +109,7 @@ const KeywordSearchDialog = ({
   const resetForNewSearch = useKeywordSearchStore((s) => s.resetForNewSearch);
   const currentBook = useAppStore((s) => s.book.currentBook);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
+  const navigate = useNavigate();
   const [activeSnippetKey, setActiveSnippetKey] = useState("");
   const [expandedBooks, setExpandedBooks] = useState<Record<string, boolean>>(
     {}
@@ -166,6 +168,9 @@ const KeywordSearchDialog = ({
 
   useEffect(() => {
     if (variant !== "reader" || !htmlBook?.rendition || !currentBook?.key) {
+      return;
+    }
+    if (htmlBook.key !== currentBook.key) {
       return;
     }
     const hash = window.location.hash || "";
@@ -483,22 +488,10 @@ const KeywordSearchDialog = ({
         const jumpParam = target
           ? `&keywordJump=${encodeURIComponent(JSON.stringify(target))}`
           : "";
-        const nextHash = `#/${ref}/${(book as any).key}?title=${encodeURIComponent(
+        const nextPath = `/${ref}/${(book as any).key}?title=${encodeURIComponent(
           (book as any).name || ""
         )}&file=${(book as any).key}&keywordSearch=1${jumpParam}`;
-        const nextUrl = `${window.location.href.split("#")[0]}${nextHash}`;
-        const electronApi = (window as any).electronAPI;
-        if (electronApi && typeof electronApi.invoke === "function") {
-          const replaced = await electronApi.invoke(
-            "replace-reader-book",
-            nextUrl
-          );
-          if (replaced) {
-            return;
-          }
-        }
-        window.location.replace(nextUrl);
-        window.setTimeout(() => window.location.reload(), 60);
+        navigate(nextPath, { replace: true });
         return;
       }
       await BookUtil.redirectBook(book as any, {

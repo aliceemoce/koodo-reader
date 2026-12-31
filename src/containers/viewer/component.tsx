@@ -977,6 +977,25 @@ const Viewer = (props: ViewerProps) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const renderedBookKeyRef = useRef(currentBook.key);
+  useEffect(() => {
+    if (renderedBookKeyRef.current === currentBook.key) return;
+    renderedBookKeyRef.current = currentBook.key;
+    updateState({
+      chapter: "",
+      chapterDocIndex: parseInt(
+        ConfigService.getObjectConfig(currentBook.key, "recordLocation", {})
+          .chapterDocIndex || 0
+      ),
+    });
+    if (lock) {
+      pendingRerenderRef.current = true;
+      return;
+    }
+    handleRenderBook();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentBook.key]);
+
   useEffect(() => {
     const nextProps = {
       margin,

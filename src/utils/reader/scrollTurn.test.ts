@@ -5,10 +5,18 @@ import {
   calcScrollTurnDistance,
   calcScrollTurnOverlap,
   isEngineScrollTurnTop,
+  resolveLineHeightPx,
   rewriteScrollTurnArgs,
 } from "./scrollTurn";
 
 describe("scrollTurn", () => {
+  it("按实际文本块样式解析行高，normal 时按字号 × 1.25 估算", () => {
+    expect(resolveLineHeightPx(34, 68)).toBe(68);
+    expect(resolveLineHeightPx(18, NaN)).toBe(22.5);
+    expect(resolveLineHeightPx(0, 0)).toBeNull();
+    expect(resolveLineHeightPx(NaN, NaN)).toBeNull();
+  });
+
   it("在引擎 50px 回看基础上再多留两行", () => {
     expect(calcScrollTurnOverlap(30)).toBe(
       SCROLL_TURN_ENGINE_OVERLAP + SCROLL_TURN_EXTRA_LINES * 30

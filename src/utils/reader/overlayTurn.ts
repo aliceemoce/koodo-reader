@@ -3,7 +3,11 @@ import { isElectron } from "react-device-detect";
 import Book from "../../models/Book";
 import { isReadingAidMode } from "../common";
 import { getIframeDoc } from "./docUtil";
-import { rewriteScrollTurnArgs } from "./scrollTurn";
+import {
+  SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO,
+  resolveLineHeightPx,
+  rewriteScrollTurnArgs,
+} from "./scrollTurn";
 
 // 「覆盖」翻页动画：翻页前把整个窗口的画面截图铺在最上层，翻页后截图滑走，露出新页面
 // 覆盖动画由应用层单独驱动，时长与 kookit 内置动画（PAGE_TURN_DURATION）不同
@@ -61,11 +65,14 @@ const isInstantScrollTurnEnabled = (readerMode: string) =>
   (ConfigService.getReaderConfig("animation") || "none") === "none";
 
 const SCROLL_TURN_FALLBACK_FONT_SIZE = 18;
-const SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO = 1.25;
+const TEXT_BLOCK_SELECTOR =
+  "p, li, dd, dt, blockquote, pre, article, div, span";
+const NESTED_BLOCK_SELECTOR =
+  "p, div, li, ul, ol, dl, dd, dt, table, section, article, blockquote, pre, figure, h1, h2, h3, h4, h5, h6";
 
 // 正文实际渲染行高（px）：kookit 的阅读样式把 fontSize/lineHeight 写在
-// iframe body 上；未显式设置 line-height（normal）时与引擎估算口径一致，
-// 按 fontSize × 1.25 计算
+// 正文段落（p/div/li…）上，body 并不跟随阅读设置，因此取第一个有文字的
+// 实际文本块来量行高；读不到时再退回 body 与引擎同款默认估值
 const getScrollTurnLineHeight = (book: Book | undefined): number => {
   const fallback =
     SCROLL_TURN_FALLBACK_FONT_SIZE * SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO;
@@ -74,13 +81,27 @@ const getScrollTurnLineHeight = (book: Book | undefined): number => {
     const doc = getIframeDoc(book).find((item) => item?.body);
     const body = doc?.body;
     if (!body) return fallback;
-    const style = (doc?.defaultView || window).getComputedStyle(body);
-    const fontSize = parseFloat(style.fontSize);
-    const lineHeight = parseFloat(style.lineHeight);
-    if (Number.isFinite(lineHeight) && lineHeight > 0) return lineHeight;
-    if (Number.isFinite(fontSize) && fontSize > 0) {
-      return fontSize * SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO;
+    const view = doc?.defaultView || window;
+    const blocks = body.querySelectorAll(TEXT_BLOCK_SELECTOR);
+    const maxScan = Math.min(blocks.length, 40);
+    for (let i = 0; i < maxScan; i++) {
+      const block = blocks[i] as HTMLElement;
+      if (!block.textContent || block.textContent.trim().length < 2) continue;
+      if (block.querySelector(NESTED_BLOCK_SELECTOR)) continue;
+      if (block.getClientRects().length === 0) continue;
+      const style = view.getComputedStyle(block);
+      const lineHeightPx = resolveLineHeightPx(
+        parseFloat(style.fontSize),
+        parseFloat(style.lineHeight)
+      );
+      if (lineHeightPx !== null) return lineHeightPx;
     }
+    const bodyStyle = view.getComputedStyle(body);
+    const bodyLineHeight = resolveLineHeightPx(
+      parseFloat(bodyStyle.fontSize),
+      parseFloat(bodyStyle.lineHeight)
+    );
+    if (bodyLineHeight !== null) return bodyLineHeight;
   } catch {
     // iframe 尚未就绪时使用默认估值
   }

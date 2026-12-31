@@ -7,7 +7,21 @@
 
 export const SCROLL_TURN_ENGINE_OVERLAP = 50;
 export const SCROLL_TURN_EXTRA_LINES = 2;
+export const SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO = 1.25;
 const SCROLL_TURN_MIN_VISIBLE_RATIO = 0.5;
+
+// 解析元素的实际行高（px）：line-height 为 normal 等非像素值时，
+// 与引擎估算口径一致按 fontSize × 1.25 计算
+export const resolveLineHeightPx = (
+  fontSize: number,
+  lineHeight: number
+): number | null => {
+  if (Number.isFinite(lineHeight) && lineHeight > 0) return lineHeight;
+  if (Number.isFinite(fontSize) && fontSize > 0) {
+    return fontSize * SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO;
+  }
+  return null;
+};
 
 export const calcScrollTurnOverlap = (lineHeight: number) => {
   const safeLineHeight =

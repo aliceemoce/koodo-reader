@@ -79,10 +79,19 @@ describe("scrollTurn", () => {
       rewriteScrollTurnArgs(args, {
         pageHeight: 800,
         lineHeight: 30,
-        instant: true,
+        instant: false,
         adjustDistance: true,
       })
     ).toBe(args);
+    const instantArgs = [{ left: 0, top: 4980, behavior: "smooth" }];
+    const rewrittenInstant = rewriteScrollTurnArgs(instantArgs, {
+      pageHeight: 800,
+      lineHeight: 30,
+      instant: true,
+      adjustDistance: true,
+    });
+    expect(rewrittenInstant[0].top).toBe(4980);
+    expect(rewrittenInstant[0].behavior).toBe("auto");
     const numeric = [0, 750];
     expect(
       rewriteScrollTurnArgs(numeric, {

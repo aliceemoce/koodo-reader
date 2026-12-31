@@ -55,6 +55,59 @@ const isOverlayTurnEnabled = () =>
   isElectron &&
   (ConfigService.getReaderConfig("animation") || "none") === "overlay";
 
+const isInstantScrollTurnEnabled = (readerMode: string) =>
+  readerMode === "scroll" &&
+  (ConfigService.getReaderConfig("animation") || "none") === "none";
+
+const forceInstantScrollArgs = (args: any[]): any[] => {
+  const optionsIndex =
+    args.length === 1 && typeof args[0] === "object" && args[0] !== null
+      ? 0
+      : args.length > 1 && typeof args[1] === "object" && args[1] !== null
+        ? 1
+        : -1;
+  if (optionsIndex < 0) return args;
+  const options = args[optionsIndex];
+  if (options.behavior !== "smooth") return args;
+  const nextArgs = args.slice();
+  nextArgs[optionsIndex] = { ...options, behavior: "auto" };
+  return nextArgs;
+};
+
+const runWithInstantScroll = async <T>(
+  rendition: any,
+  run: () => T | Promise<T>
+): Promise<T> => {
+  const element = rendition?.element;
+  if (
+    !element ||
+    typeof element.scrollBy !== "function" ||
+    typeof element.scrollTo !== "function"
+  ) {
+    return await run();
+  }
+  const originalScrollBy = element.scrollBy;
+  const originalScrollTo = element.scrollTo;
+  const instantScrollBy = function (this: any, ...args: any[]) {
+    return originalScrollBy.apply(this, forceInstantScrollArgs(args));
+  };
+  const instantScrollTo = function (this: any, ...args: any[]) {
+    return originalScrollTo.apply(this, forceInstantScrollArgs(args));
+  };
+  element.scrollBy = instantScrollBy;
+  element.scrollTo = instantScrollTo;
+  try {
+    return await run();
+  } finally {
+    if (element.scrollBy === instantScrollBy) {
+      element.scrollBy = originalScrollBy;
+    }
+    if (element.scrollTo === instantScrollTo) {
+      element.scrollTo = originalScrollTo;
+    }
+  }
+};
+
 const destroyOverlay = (ctrl: OverlayTurnController) => {
   if (ctrl.removeTimer !== null) {
     window.clearTimeout(ctrl.removeTimer);
@@ -255,8 +308,15 @@ const performOverlayTurn = async (
   args: any[]
 ) => {
   if (typeof original !== "function") return undefined;
+  if (!ctrl.active) {
+    return original.apply(ctrl.rendition, args);
+  }
+  if (isInstantScrollTurnEnabled(ctrl.readerMode)) {
+    return runWithInstantScroll(ctrl.rendition, () =>
+      original.apply(ctrl.rendition, args)
+    );
+  }
   if (
-    !ctrl.active ||
     !isOverlayTurnEnabled() ||
     ctrl.readerMode === "scroll" ||
     ConfigService.getReaderConfig("isMergeWord") === "yes" ||

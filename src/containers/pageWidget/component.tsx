@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import "./pageWidget.css";
 import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import { Trans } from "react-i18next";
-import { getBatchTrans, getWordDefinitions } from "../../utils/request/reader";
 import {
   hasConfiguredAIModel,
   localPolishTexts,
   localTranslateTexts,
+  localWordDefinitions,
 } from "../../utils/request/aiCompletion";
 import {
   detectLocalLanguage,
@@ -120,7 +120,6 @@ const PageWidget = () => {
   const textOrientation = useAppStore((s) => s.reader.textOrientation);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
   const isShowBookmark = useAppStore((s) => s.viewArea.isShowBookmark);
-  const isAuthed = useAppStore((s) => s.manager.isAuthed);
   const jumpPosition = useAppStore((s) => s.reader.jumpPosition);
   const handleJumpPosition = useAppStore((s) => s.handleJumpPosition);
   const handleFetchNotes = useAppStore((s) => s.handleFetchNotes);
@@ -263,8 +262,6 @@ const PageWidget = () => {
                 "Automatic",
                 targetLang
               );
-            } else if (isAuthed) {
-              res = await getBatchTrans(pendingTexts, "Automatic", targetLang);
             } else {
               throw new Error("请先在设置 → AI 服务中配置 AI 翻译模型");
             }
@@ -327,13 +324,24 @@ const PageWidget = () => {
             : lang === "ja"
               ? ConfigService.getReaderConfig("currentJapaneseLevel") || "N3"
               : ConfigService.getReaderConfig("currentEnglishLevel") || "四级";
-        let res = await getWordDefinitions(wordTexts, currentLevel, lang);
-
-        if (res && res.data && res.data.results) {
-          rendition.handleWordDefinitionResult(
-            res.data.results,
-            lang,
-            ConfigService.getReaderConfig("lang")
+        try {
+          let res = await localWordDefinitions(
+            wordTexts,
+            currentLevel,
+            lang
+          );
+          if (res && res.data && res.data.results) {
+            rendition.handleWordDefinitionResult(
+              res.data.results,
+              lang,
+              ConfigService.getReaderConfig("lang")
+            );
+          }
+        } catch (error) {
+          toast.error(
+            t("Word definition failed") +
+              ": " +
+              (error instanceof Error ? error.message : String(error))
           );
         }
       }

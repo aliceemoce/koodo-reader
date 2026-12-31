@@ -213,15 +213,6 @@ const PopupAssist = (props: PopupAssistProps) => {
           aiService: pluginList[0].key,
         });
         ConfigService.setReaderConfig("aiService", pluginList[0].key);
-      } else if (isAuthed) {
-        mergeState({
-          aiService: "official-ai-assistant-plugin",
-          isAddNew: false,
-        });
-        ConfigService.setReaderConfig(
-          "aiService",
-          "official-ai-assistant-plugin"
-        );
       } else {
         mergeState({
           isAddNew: true,
@@ -336,11 +327,10 @@ const PopupAssist = (props: PopupAssistProps) => {
             .trim()
         : "";
     if (
-      (!ConfigService.getReaderConfig("aiService") ||
-        plugins.findIndex(
-          (item) => item.key === ConfigService.getReaderConfig("aiService")
-        ) === -1) &&
-      !isAuthed
+      !ConfigService.getReaderConfig("aiService") ||
+      plugins.findIndex(
+        (item) => item.key === ConfigService.getReaderConfig("aiService")
+      ) === -1
     ) {
       mergeState({ isAddNew: true });
     }
@@ -432,75 +422,6 @@ const PopupAssist = (props: PopupAssistProps) => {
           }));
         }
         runAfterUpdate(scrollToBottomIfNeeded);
-      } else if (
-        ConfigService.getReaderConfig("aiService") &&
-        ConfigService.getReaderConfig("aiService") !==
-          "official-ai-assistant-plugin"
-      ) {
-      } else if (isAuthed) {
-        let plugin = plugins.find(
-          (item) => item.key === "official-ai-assistant-plugin"
-        );
-        if (!plugin) {
-          return;
-        }
-        answerTextAccumulator.current = "";
-        startUpdateInterval();
-        let res = await getAnswerStream(
-          text,
-          stateRef.current.question,
-          stateRef.current.mode === "ask"
-            ? stateRef.current.askHistory
-            : stateRef.current.chatHistory,
-          stateRef.current.mode,
-          (result) => {
-            if (result && result.text) {
-              if (!answerTextAccumulator.current) {
-                mergeState({ isWaiting: false });
-              }
-              answerTextAccumulator.current += result.text;
-            }
-          }
-        );
-        const isAnswerDone = !!(res.data && res.done);
-        stopUpdateInterval(
-          answerTextAccumulator.current,
-          isAnswerDone ? undefined : scrollToBottomIfNeeded
-        );
-        const finalAnswer = answerTextAccumulator.current;
-        answerTextAccumulator.current = "";
-        if (isAnswerDone) {
-          if (stateRef.current.mode === "ask") {
-            setState((prev) => ({
-              ...prev,
-              askHistory: [
-                ...prev.askHistory,
-                {
-                  role: "assistant",
-                  content: finalAnswer,
-                },
-              ],
-              answer: "",
-              question: "",
-              isWaiting: false,
-            }));
-          } else {
-            setState((prev) => ({
-              ...prev,
-              chatHistory: [
-                ...prev.chatHistory,
-                {
-                  role: "assistant",
-                  content: finalAnswer,
-                },
-              ],
-              answer: "",
-              question: "",
-              isWaiting: false,
-            }));
-          }
-          runAfterUpdate(scrollToBottomIfNeeded);
-        }
       }
     } catch (error) {
       toast.error(
@@ -519,12 +440,6 @@ const PopupAssist = (props: PopupAssistProps) => {
     }
   };
   const handleChangeAiService = (aiService: string) => {
-    if (aiService === "official-ai-assistant-plugin" && !isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     let plugin = plugins.find((item) => item.key === aiService);
     if (!plugin) {
       return;
@@ -854,12 +769,6 @@ const PopupAssist = (props: PopupAssistProps) => {
                       className="add-dialog-shelf-list-option"
                     >
                       {t(item.displayName)}
-                      {item.key === "official-ai-assistant-plugin" && (
-                        <span style={{ fontSize: "13px", color: "#f16464" }}>
-                          {" "}
-                          (Pro)
-                        </span>
-                      )}
                     </option>
                   );
                 })}

@@ -201,58 +201,6 @@ const PopupTrans = (props: PopupTransProps) => {
         isFinishOutput: true,
         isAiWaiting: false,
       }));
-    } else if (
-      isAuthed &&
-      ConfigService.getReaderConfig("isDisableAI") !== "yes"
-    ) {
-      setState((prev) => ({
-        ...prev,
-        transService: "official-ai-trans-plugin",
-        isAddNew: false,
-      }));
-      let plugin = plugins.find(
-        (item) => item.key === "official-ai-trans-plugin"
-      );
-      if (!plugin) {
-        return;
-      }
-      let targetLang =
-        ConfigService.getReaderConfig("transTarget") ||
-        getDefaultTransTarget(plugin.langList);
-      if (targetLang === "Traditional Chinese") {
-        targetLang = "繁体中文";
-      }
-      textAccumulator.current = "";
-      setState((prev) => ({
-        ...prev,
-        translatedText: "",
-        isAiWaiting: true,
-      }));
-      try {
-        await getTransStream(
-          text,
-          ConfigService.getReaderConfig("transSource") || "Automatic",
-          ConfigService.getReaderConfig("transTarget") ||
-            getDefaultTransTarget(plugin.langList),
-          (result) => {
-            if (result && result.done) {
-              return;
-            }
-            if (result && result.text) {
-              textAccumulator.current += result.text;
-            }
-          }
-        );
-      } finally {
-        const finalText = textAccumulator.current;
-        textAccumulator.current = "";
-        setState((prev) => ({
-          ...prev,
-          translatedText: finalText,
-          isAiWaiting: false,
-          isFinishOutput: true,
-        }));
-      }
     }
   };
 
@@ -309,16 +257,6 @@ const PopupTrans = (props: PopupTransProps) => {
           setState((prev) => ({ ...prev, transService: pluginList[0].key }));
           ConfigService.setReaderConfig("transService", pluginList[0].key);
           await new Promise((resolve) => setTimeout(resolve, 100));
-        } else if (isAuthed) {
-          setState((prev) => ({
-            ...prev,
-            transService: "official-ai-trans-plugin",
-            isAddNew: false,
-          }));
-          ConfigService.setReaderConfig(
-            "transService",
-            "official-ai-trans-plugin"
-          );
         } else {
           setState((prev) => ({ ...prev, isAddNew: true }));
         }
@@ -358,12 +296,6 @@ const PopupTrans = (props: PopupTransProps) => {
   }, [originalText]);
 
   const handleChangeService = (target: string) => {
-    if (target === "official-ai-trans-plugin" && !isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     setState((prev) => ({ ...prev, transService: target }));
     ConfigService.setReaderConfig("transService", target);
     let plugin = plugins.find((item) => item.key === target);
@@ -413,12 +345,6 @@ const PopupTrans = (props: PopupTransProps) => {
                 >
                   <span className={`icon-${item.icon} trans-icon`}></span>
                   {t(item.displayName)}
-                  {item.key === "official-ai-trans-plugin" && (
-                    <span style={{ fontSize: "12px", color: "#f16464" }}>
-                      {" "}
-                      (Pro)
-                    </span>
-                  )}
                 </div>
               );
             })}
@@ -578,11 +504,7 @@ const PopupTrans = (props: PopupTransProps) => {
                   {state.isAiWaiting && !state.translatedText ? (
                     <div className="dict-ai-answer-waiting">
                       <span className="icon-loading popup-assistant-loading"></span>
-                      <span>
-                        {state.transService === "official-ai-trans-plugin"
-                          ? t("Please wait")
-                          : t("Thinking, please wait...")}
-                      </span>
+                      <span>{t("Thinking, please wait...")}</span>
                     </div>
                   ) : (
                     state.translatedText

@@ -287,25 +287,7 @@ const PopupDict = (props: PopupDictProps) => {
         const dictId: string = config.dictId || "";
         if (!dictId) return "";
         dictText = await DictUtil.lookupWord(dictId, text);
-      } else if (
-        isAuthed &&
-        ConfigService.getReaderConfig("isDisableAI") !== "yes" &&
-        ConfigService.getReaderConfig("dictService") ===
-          "official-ai-dict-plugin"
-      ) {
-        dictText = await getDictText(
-          text,
-          ConfigService.getReaderConfig("dictTarget") || "auto",
-          getOfficialDictLang()
-        );
-        if (dictText) {
-          isFullAnalysis = false;
-        }
-      } else if (
-        ConfigService.getReaderConfig("dictService") &&
-        ConfigService.getReaderConfig("dictService") !==
-          "official-ai-dict-plugin"
-      ) {
+      } else if (ConfigService.getReaderConfig("dictService")) {
         let plugin = plugins.find(
           (item) => item.key === ConfigService.getReaderConfig("dictService")
         );
@@ -338,14 +320,6 @@ const PopupDict = (props: PopupDictProps) => {
         return "";
       } else {
         updateState({ dictText: dictText });
-      }
-      if (
-        isAuthed &&
-        ConfigService.getReaderConfig("isDisableAI") !== "yes" &&
-        ConfigService.getReaderConfig("dictService") ===
-          "official-ai-dict-plugin"
-      ) {
-        handleDictionaryStream(text, isFullAnalysis);
       }
       return dictText;
     } catch (error) {
@@ -387,12 +361,6 @@ const PopupDict = (props: PopupDictProps) => {
         updateState({ dictService: pluginList[0].key });
         ConfigService.setReaderConfig("dictService", pluginList[0].key);
         await new Promise((resolve) => setTimeout(resolve, 100));
-      } else if (isAuthed) {
-        updateState({
-          dictService: "official-ai-dict-plugin",
-          isAddNew: false,
-        });
-        ConfigService.setReaderConfig("dictService", "official-ai-dict-plugin");
       } else {
         updateState({ isAddNew: true });
         return;
@@ -492,12 +460,6 @@ const PopupDict = (props: PopupDictProps) => {
   }, [state.dictText]);
 
   const handleChangeDictService = (dictService: string) => {
-    if (dictService === "official-ai-dict-plugin" && !isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     updateState({
       dictService: dictService,
       isAddNew: false,
@@ -568,12 +530,6 @@ const PopupDict = (props: PopupDictProps) => {
                       className="add-dialog-shelf-list-option"
                     >
                       {t(item.displayName)}
-                      {item.key === "official-ai-dict-plugin" && (
-                        <span style={{ fontSize: "13px", color: "#f16464" }}>
-                          {" "}
-                          (Pro)
-                        </span>
-                      )}
                     </option>
                     {item.key === lastLocalDictKey &&
                       localDictPlugins.length >= 2 && (

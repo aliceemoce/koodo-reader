@@ -197,6 +197,286 @@ export const localPolishTexts = async (
   return { code: 200, data: { texts: results } };
 };
 
+type AIModelSlotKey =
+  | "aiTranslateModel"
+  | "aiDictModel"
+  | "aiPolishModel"
+  | "aiAssistanceModel";
+
+export const getAnyConfiguredAIModel = (
+  preferred: AIModelSlotKey[]
+): ResolvedAIModelConfig | null => {
+  for (const slot of preferred) {
+    const model = getConfiguredAIModel(slot);
+    if (model) return model;
+  }
+  return null;
+};
+
+export const extractJSONBlock = (text: string): any => {
+  if (!text) return null;
+  const cleaned = String(text)
+    .replace(/```(?:json)?/gi, "")
+    .replace(/```/g, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // fall through to bracket scanning
+  }
+  const firstArr = cleaned.indexOf("[");
+  const firstObj = cleaned.indexOf("{");
+  let start = -1;
+  let open = "";
+  let close = "";
+  if (firstArr >= 0 && (firstObj < 0 || firstArr < firstObj)) {
+    start = firstArr;
+    open = "[";
+    close = "]";
+  } else if (firstObj >= 0) {
+    start = firstObj;
+    open = "{";
+    close = "}";
+  }
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === open) {
+      depth++;
+    } else if (ch === close) {
+      depth--;
+      if (depth === 0) {
+        const candidate = cleaned.slice(start, i + 1);
+        try {
+          return JSON.parse(candidate);
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+};
+
+const toOptionalNumber = (value: any): number | undefined => {
+  if (typeof value === "number" && !Number.isNaN(value)) return value;
+  const matched = String(value ?? "").match(/\d+/);
+  return matched ? parseInt(matched[0], 10) : undefined;
+};
+
+const normalizeWordDefinition = (raw: any, lang: string): any | null => {
+  if (!raw || typeof raw !== "object") return null;
+  const enMeaning = String(
+    raw.meaning ?? raw.en_meaning ?? raw.definition ?? raw.en ?? ""
+  ).trim();
+  const cnMeaning = String(
+    raw.cn_meaning ?? raw.cnMeaning ?? raw.zh_meaning ?? raw.chinese ?? ""
+  ).trim();
+  if (lang === "zh") {
+    const simplified = String(
+      raw.simplified ?? raw.word ?? raw.term ?? raw.text ?? ""
+    ).trim();
+    if (!simplified) return null;
+    return {
+      simplified,
+      traditional: String(raw.traditional ?? simplified).trim() || simplified,
+      pinyin: String(raw.pinyin ?? raw.pronunciation ?? "").trim(),
+      meaning: enMeaning,
+      cn_meaning: cnMeaning,
+      level: toOptionalNumber(raw.level),
+    };
+  }
+  const word = String(
+    raw.word ?? raw.term ?? raw.text ?? raw.simplified ?? ""
+  ).trim();
+  if (!word) return null;
+  if (lang === "ja") {
+    return {
+      word,
+      furigana: String(raw.furigana ?? raw.reading ?? raw.kana ?? "").trim(),
+      romaji: String(raw.romaji ?? "").trim(),
+      meaning: enMeaning,
+      cn_meaning: cnMeaning,
+      level: toOptionalNumber(raw.level),
+    };
+  }
+  return {
+    word,
+    pronunciation: String(
+      raw.pronunciation ?? raw.phonetic ?? raw.ipa ?? ""
+    ).trim(),
+    meaning: enMeaning,
+    cn_meaning: cnMeaning,
+    level: toOptionalNumber(raw.level),
+  };
+};
+
+export const localWordDefinitions = async (
+  texts: string[],
+  level: string,
+  lang: string
+): Promise<{ code: number; data: { results: { text: string; words: any[] }[] } }> => {
+  const modelConfig = getAnyConfiguredAIModel([
+    "aiDictModel",
+    "aiTranslateModel",
+    "aiAssistanceModel",
+  ]);
+  if (!modelConfig) {
+    throw new Error("请先在设置 → AI 服务中配置 AI 词典模型");
+  }
+  const langName = lang === "zh" ? "中文" : lang === "ja" ? "日语" : "英语";
+  const fieldSpec =
+    lang === "zh"
+      ? '{"simplified":"简体词","traditional":"繁体词","pinyin":"拼音","meaning":"English definition","cn_meaning":"中文释义","level":3}'
+      : lang === "ja"
+        ? '{"word":"词","furigana":"假名","romaji":"罗马音","meaning":"English definition","cn_meaning":"中文释义","level":3}'
+        : '{"word":"word","pronunciation":"/音标/","meaning":"English definition","cn_meaning":"中文释义","level":"CET4"}';
+  const results: { text: string; words: any[] }[] = [];
+  for (const text of texts) {
+    if (!text || !String(text).trim()) {
+      results.push({ text, words: [] });
+      continue;
+    }
+    const prompt =
+      `你是专业的语言词典助手。请从下面这段${langName}文本中挑选难度高于 ${level} 的生词或难词（最多 15 个），为每个词给出简明释义。\n` +
+      `只输出一个 JSON 数组，不要输出 Markdown 代码块或任何解释。字段格式：${fieldSpec}\n` +
+      `文本：\n${text}`;
+    let words: any[] = [];
+    try {
+      const content = await requestAICompletion(modelConfig, prompt, {
+        forceDisableThinking: true,
+      });
+      const parsed = extractJSONBlock(content);
+      const list = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.words)
+          ? parsed.words
+          : [];
+      words = list
+        .map((item: any) => normalizeWordDefinition(item, lang))
+        .filter(Boolean);
+    } catch (error) {
+      console.error("local word definition failed:", error);
+      words = [];
+    }
+    results.push({ text, words });
+  }
+  return { code: 200, data: { results } };
+};
+
+export const localAnalyzeBookTitle = async (
+  title: string
+): Promise<{ code: number; data: { name: string; author: string } }> => {
+  const modelConfig = getAnyConfiguredAIModel([
+    "aiAssistanceModel",
+    "aiTranslateModel",
+    "aiDictModel",
+  ]);
+  if (!modelConfig) {
+    throw new Error("请先在设置 → AI 服务中配置 AI 辅助模型");
+  }
+  const prompt =
+    `请从下面这个文件名中识别书名与作者。只输出 JSON 对象，不要输出任何解释或 Markdown 代码块，格式：{"name":"书名","author":"作者"}；无法识别作者时 author 留空字符串。\n` +
+    `文件名：${title}`;
+  const content = await requestAICompletion(modelConfig, prompt, {
+    forceDisableThinking: true,
+  });
+  const parsed = extractJSONBlock(content);
+  if (!parsed || !parsed.name) {
+    throw new Error("未能识别书名");
+  }
+  return {
+    code: 200,
+    data: {
+      name: String(parsed.name).trim(),
+      author: String(parsed.author ?? "").trim(),
+    },
+  };
+};
+
+export const localSplitSentences = async (
+  items: { text: string; index: number }[]
+): Promise<{
+  code: number;
+  data: { sentences: { text: string; role: string }[] };
+}> => {
+  const modelConfig = getAnyConfiguredAIModel([
+    "aiAssistanceModel",
+    "aiTranslateModel",
+    "aiDictModel",
+  ]);
+  const sentences: { text: string; role: string }[] = [];
+  const allowedRoles = ["narrator", "male", "female", "child"];
+  if (!modelConfig) {
+    return {
+      code: 200,
+      data: {
+        sentences: items.map((item) => ({ text: item.text, role: "narrator" })),
+      },
+    };
+  }
+  let batch: { text: string }[] = [];
+  let batchSize = 0;
+  const flush = async () => {
+    if (batch.length === 0) return;
+    const lines = batch
+      .map((item, i) => `${i + 1}. ${item.text}`)
+      .join("\n");
+    const prompt =
+      `请判断下面每一句在小说朗读中应该由谁来说：旁白 narrator、男声 male、女声 female、童声 child。\n` +
+      `只输出一个 JSON 数组，长度必须等于句子数量（${batch.length}），每个元素是 narrator/male/female/child 之一，按句子顺序排列，不要输出任何解释。\n` +
+      `句子：\n${lines}`;
+    let roles: string[] = [];
+    try {
+      const content = await requestAICompletion(modelConfig, prompt, {
+        forceDisableThinking: true,
+      });
+      const parsed = extractJSONBlock(content);
+      if (Array.isArray(parsed)) {
+        roles = parsed.map((item: any) => {
+          const role = typeof item === "string" ? item : item?.role;
+          return allowedRoles.includes(String(role))
+            ? String(role)
+            : "narrator";
+        });
+      }
+    } catch (error) {
+      console.error("local split sentence failed:", error);
+    }
+    batch.forEach((item, i) => {
+      sentences.push({ text: item.text, role: roles[i] || "narrator" });
+    });
+    batch = [];
+    batchSize = 0;
+  };
+  for (const item of items) {
+    batch.push({ text: item.text });
+    batchSize += String(item.text).length;
+    if (batch.length >= 20 || batchSize >= 3000) {
+      await flush();
+    }
+  }
+  await flush();
+  return { code: 200, data: { sentences } };
+};
+
 export const localPolishText = async (text: string): Promise<string> => {
   const result = await localPolishTexts([text]);
   return result.data.texts[0] || "";

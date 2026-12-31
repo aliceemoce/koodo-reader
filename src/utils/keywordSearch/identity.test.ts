@@ -34,14 +34,15 @@ describe("keyword query identity", () => {
     expect(normalizeKeywordSet(["B", "a", "A", " b "])).toEqual(["a", "b"]);
   });
 
-  it("treats a keyword and its extended multi-keyword query as one search", () => {
+  it("treats queries sharing any keyword as one search by keyword identity", () => {
     expect(areKeywordQueriesRelated(["齁"], ["齁", "玉足"])).toBe(true);
     expect(areKeywordQueriesRelated(["齁", "玉足"], ["齁"])).toBe(true);
     expect(areKeywordQueriesRelated(["齁", "玉足"], ["齁", "玉足", "臀"])).toBe(
       true
     );
+    expect(areKeywordQueriesRelated(["齁", "臀"], ["齁", "玉足"])).toBe(true);
     expect(areKeywordQueriesRelated(["齁"], ["玉足"])).toBe(false);
-    expect(areKeywordQueriesRelated(["齁", "臀"], ["齁", "玉足"])).toBe(false);
+    expect(areKeywordQueriesRelated(["齁", "臀"], ["玉足", "啊啊"])).toBe(false);
   });
 
   it("reuses the extension base record instead of creating a second result", () => {

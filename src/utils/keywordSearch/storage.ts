@@ -6,6 +6,9 @@ import {
 import {
   areKeywordQueriesRelated,
   findRelatedSavedSearch,
+  getSavedSearchKeywords,
+  mergeKeywordSets,
+  savedSearchMatchesKeywords,
 } from "./identity";
 
 const MAX_SAVED_SEARCHES = 50;
@@ -60,7 +63,9 @@ export const loadKeywordSearchSession = async (): Promise<
 export {
   areKeywordQueriesRelated,
   findRelatedSavedSearch,
+  getSavedSearchKeywords,
   normalizeKeywordSet,
+  savedSearchMatchesKeywords,
 } from "./identity";
 
 export const listSavedKeywordSearches = async (): Promise<
@@ -78,24 +83,50 @@ export const listSavedKeywordSearches = async (): Promise<
         (a.updatedAt ?? a.createdAt ?? 0)
     );
   const kept: SavedKeywordSearch[] = [];
-  const removedIds: string[] = [];
+  const removedIds = new Set<string>();
+  const changed = new Map<string, SavedKeywordSearch>();
   for (const item of sorted) {
-    if (
-      kept.some((existing) =>
-        areKeywordQueriesRelated(existing.keywords, item.keywords)
-      )
-    ) {
-      removedIds.push(item.id);
-    } else {
-      kept.push(item);
+    const itemKeywords = getSavedSearchKeywords(item);
+    const matchedKept = kept.filter((existing) =>
+      areKeywordQueriesRelated(getSavedSearchKeywords(existing), itemKeywords)
+    );
+    if (!matchedKept.length) {
+      const normalizedItem: SavedKeywordSearch = {
+        ...item,
+        identityKeywords: itemKeywords,
+      };
+      kept.push(normalizedItem);
+      changed.set(item.id, normalizedItem);
+      continue;
     }
+    const representative = matchedKept[0];
+    const mergedKeywords = mergeKeywordSets(
+      getSavedSearchKeywords(representative),
+      itemKeywords,
+      ...matchedKept.slice(1).map(getSavedSearchKeywords)
+    );
+    if (matchedKept.length > 1) {
+      for (const extra of matchedKept.slice(1)) {
+        const index = kept.indexOf(extra);
+        if (index >= 0) kept.splice(index, 1);
+        removedIds.add(extra.id);
+      }
+    }
+    removedIds.add(item.id);
+    representative.identityKeywords = mergedKeywords;
+    changed.set(representative.id, representative);
   }
-  if (removedIds.length) {
-    try {
-      await Promise.all(removedIds.map((id) => savedStore.removeItem(id)));
-    } catch (error) {
-      console.warn("归并重叠搜索记录失败:", error);
-    }
+  try {
+    await Promise.all(
+      Array.from(removedIds).map((id) => savedStore.removeItem(id))
+    );
+    await Promise.all(
+      Array.from(changed.values())
+        .filter((item) => !removedIds.has(item.id))
+        .map((item) => savedStore.setItem(item.id, item))
+    );
+  } catch (error) {
+    console.warn("归并重叠搜索记录失败:", error);
   }
   return kept;
 };
@@ -115,6 +146,7 @@ export const saveKeywordSearch = async (
   const now = Date.now();
   let targetId = meta.id;
   let targetCreatedAt = meta.createdAt;
+  let targetKeywords = mergeKeywordSets(payload.keywords || []);
   if (!targetId) {
     try {
       const existing = await listSavedKeywordSearches();
@@ -122,17 +154,33 @@ export const saveKeywordSearch = async (
       if (related) {
         targetId = related.id;
         targetCreatedAt = related.createdAt;
-        const others = existing.filter(
-          (item) =>
-            item.id !== related.id &&
-            areKeywordQueriesRelated(item.keywords, payload.keywords || [])
+        const matched = existing.filter((item) =>
+          savedSearchMatchesKeywords(item, payload.keywords || [])
         );
+        targetKeywords = mergeKeywordSets(
+          targetKeywords,
+          ...matched.map(getSavedSearchKeywords)
+        );
+        const others = matched.filter((item) => item.id !== related.id);
         await Promise.all(
           others.map((item) => savedStore.removeItem(item.id))
         );
       }
     } catch (error) {
       console.warn("查找可归并的搜索记录失败:", error);
+    }
+  }
+  if (targetId) {
+    try {
+      const existing = await savedStore.getItem<SavedKeywordSearch>(targetId);
+      if (existing) {
+        targetKeywords = mergeKeywordSets(
+          targetKeywords,
+          getSavedSearchKeywords(existing)
+        );
+      }
+    } catch (error) {
+      console.warn("读取已有搜索记录失败:", error);
     }
   }
   const record: SavedKeywordSearch = {
@@ -144,6 +192,7 @@ export const saveKeywordSearch = async (
     updatedAt: meta.updatedAt ?? now,
     completed: meta.completed ?? true,
     cancelled: meta.cancelled ?? false,
+    identityKeywords: targetKeywords,
   };
   await savedStore.setItem(record.id, record);
 

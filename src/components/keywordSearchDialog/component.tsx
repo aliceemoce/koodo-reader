@@ -24,12 +24,12 @@ import {
   getIndexedBookChapters,
 } from "../../utils/keywordSearch/extract";
 import {
-  areKeywordQueriesRelated,
   deleteSavedKeywordSearch,
   findRelatedSavedSearch,
   listSavedKeywordSearches,
   saveKeywordSearch,
   saveKeywordSearchSession,
+  savedSearchMatchesKeywords,
 } from "../../utils/keywordSearch/storage";
 import { clearUnifiedCorpus } from "../../utils/keywordSearch/corpus";
 import {
@@ -339,7 +339,7 @@ const KeywordSearchDialog = ({
         .filter(
           (item) =>
             item.id !== recordId &&
-            areKeywordQueriesRelated(item.keywords, keywords)
+            savedSearchMatchesKeywords(item, keywords)
         )
         .map((item) => item.id);
       if (duplicateIds.length) {

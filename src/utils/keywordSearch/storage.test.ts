@@ -90,6 +90,33 @@ describe("saved keyword search identity merging", () => {
     expect(list[0].keywords).toEqual(["齁"]);
   });
 
+  it("merges overlapping keyword combinations and keeps historical keyword ownership", async () => {
+    const first = await saveKeywordSearch(makePayload(["齁", "玉足"]), {
+      id: "record-family",
+      createdAt: 100,
+      updatedAt: 100,
+      completed: true,
+    });
+    expect(first.id).toBe("record-family");
+    const overlap = await saveKeywordSearch(makePayload(["齁", "臀"]), {
+      updatedAt: 200,
+      completed: true,
+    });
+    expect(overlap.id).toBe("record-family");
+    // 换成只含旧关键词的查询，仍按关键词本身归到同一保存结果
+    const historical = await saveKeywordSearch(makePayload(["玉足"]), {
+      updatedAt: 300,
+      completed: true,
+    });
+    expect(historical.id).toBe("record-family");
+    const list = await listSavedKeywordSearches();
+    expect(list).toHaveLength(1);
+    expect(list[0].keywords).toEqual(["玉足"]);
+    expect(new Set(list[0].identityKeywords)).toEqual(
+      new Set(["齁", "玉足", "臀"])
+    );
+  });
+
   it("collapses existing duplicate related records when listing", async () => {
     await saveKeywordSearch(makePayload(["齁"]), {
       id: "old-a",
@@ -110,5 +137,32 @@ describe("saved keyword search identity merging", () => {
     expect(list).toHaveLength(1);
     expect(list[0].id).toBe("new-ab");
     expect(areKeywordQueriesRelated(["齁"], ["齁", "玉足"])).toBe(true);
+    expect(list[0].identityKeywords).toEqual(["玉足", "齁"]);
+  });
+
+  it("merges a chain of overlapping records into one keyword family", async () => {
+    const savedStore = mocks.stores.get(
+      "koodo-reader-keyword-search-saved/saved_results"
+    )!;
+    for (const [id, keywords, updatedAt] of [
+      ["r1", ["齁"], 100],
+      ["r2", ["臀", "啊啊"], 200],
+      ["r3", ["齁", "臀"], 300],
+    ] as [string, string[], number][]) {
+      savedStore.set(id, {
+        ...makePayload(keywords),
+        id,
+        createdAt: updatedAt,
+        updatedAt,
+        completed: true,
+      });
+    }
+    const list = await listSavedKeywordSearches();
+    expect(list).toHaveLength(1);
+    expect(list[0].id).toBe("r3");
+    expect(new Set(list[0].identityKeywords)).toEqual(
+      new Set(["齁", "臀", "啊啊"])
+    );
+    expect(Array.from(savedStore.keys())).toEqual(["r3"]);
   });
 });

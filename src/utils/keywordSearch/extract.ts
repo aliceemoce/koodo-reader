@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import localforage from "localforage";
+import { unzlibSync, zlibSync } from "fflate";
 import { BookHelper } from "../../assets/lib/kookit.min";
 import * as Kookit from "../../assets/lib/kookit.min";
 import BookUtil from "../file/bookUtil";
@@ -7,7 +8,7 @@ import { getPdfPassword, getTextRules } from "../common";
 import { BookChapterText, KeywordSearchBook } from "./types";
 import { normalizeSearchText } from "./matcher";
 
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
 const UNSUPPORTED_FORMATS = new Set(["NETWORK", "CBZ", "CBT", "DJVU"]);
 
 const indexStore = localforage.createInstance({
@@ -18,9 +19,33 @@ const indexStore = localforage.createInstance({
 interface StoredBookIndex {
   version: number;
   signature: string;
-  chapters: BookChapterText[];
+  compressedChapters?: Uint8Array;
   indexedAt: number;
 }
+
+const decodeStoredChapters = (
+  record: StoredBookIndex
+): BookChapterText[] | null => {
+  if (!record.compressedChapters) return null;
+  try {
+    const compressed =
+      record.compressedChapters instanceof Uint8Array
+        ? record.compressedChapters
+        : new Uint8Array(record.compressedChapters as any);
+    const encoded = unzlibSync(compressed);
+    const parsed = JSON.parse(new TextDecoder().decode(encoded));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (error) {
+    return null;
+  }
+};
+
+const encodeChaptersForStorage = (
+  chapters: BookChapterText[]
+): Uint8Array => {
+  const encoded = new TextEncoder().encode(JSON.stringify(chapters));
+  return zlibSync(encoded, { level: 4 });
+};
 
 export const getBookIndexSignature = (book: KeywordSearchBook): string =>
   [
@@ -443,10 +468,12 @@ export const getIndexedBookChapters = async (
         record &&
         record.version === INDEX_VERSION &&
         record.signature === signature &&
-        Array.isArray(record.chapters) &&
-        record.chapters.length > 0
+        record.compressedChapters
       ) {
-        return { chapters: record.chapters, fromIndex: true };
+        const storedChapters = decodeStoredChapters(record);
+        if (storedChapters && storedChapters.length > 0) {
+          return { chapters: storedChapters, fromIndex: true };
+        }
       }
     } catch (error) {
       console.warn("读取正文索引失败:", book.key, error);
@@ -459,7 +486,7 @@ export const getIndexedBookChapters = async (
       const record: StoredBookIndex = {
         version: INDEX_VERSION,
         signature,
-        chapters,
+        compressedChapters: encodeChaptersForStorage(chapters),
         indexedAt: Date.now(),
       };
       await indexStore.setItem(book.key, record);

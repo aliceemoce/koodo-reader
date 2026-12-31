@@ -157,13 +157,23 @@ export const listSavedKeywordSearches = async (): Promise<
       removedIds.add(item.id);
       continue;
     }
+    const hasAnyProgress =
+      (item.results || []).length > 0 || (item.stats?.scannedBooks || 0) > 0;
+    if (!hasAnyProgress) {
+      // 从未开始扫描、也没有任何结果的空壳记录没有保留价值（旧版本停止在
+      // 0/30525 的查询曾被错误拆成一堆“命中 0 次”的关键词记录）。
+      removedIds.add(item.id);
+      continue;
+    }
     if (rawKeywords.length > 1) {
       removedIds.add(item.id);
+      if (!(item.results || []).length) continue;
       const payloads = splitPayloadByKeyword(item);
       payloads.forEach((payload, index) => {
         const keyword = payload.keywords[0];
         const identity = keywordIdentity(keyword);
         if (!keyword || !identity || kept.has(identity)) return;
+        if (!(payload.results || []).length) return;
         const id = `${item.id}-kw-${index}`;
         const splitRecord: SavedKeywordSearch = {
           ...item,
@@ -245,6 +255,10 @@ export const saveKeywordSearchMany = async (
     const keyword = getPayloadKeyword(payload);
     const identity = keywordIdentity(keyword);
     if (!keyword || !identity) return;
+    const hasAnyProgress =
+      (payload.results || []).length > 0 ||
+      (payload.stats?.scannedBooks || 0) > 0;
+    if (!hasAnyProgress) return;
     byIdentity.set(identity, {
       ...payload,
       query: keyword,
@@ -271,6 +285,16 @@ export const saveKeywordSearchMany = async (
   const saved: SavedKeywordSearch[] = [];
   for (const [identity, payload] of byIdentity.entries()) {
     const existing = existingByKey.get(identity);
+    // 新搜索刚开始/扫描途中暂时还没命中这个词时，不能把该关键词之前已经
+    // 保存下来的命中结果清成 0 次；等有结果或本次搜索完成后再覆盖。
+    if (
+      existing &&
+      (existing.results || []).length > 0 &&
+      (payload.results || []).length === 0 &&
+      !meta.completed
+    ) {
+      continue;
+    }
     const keyword = payload.keywords[0];
     const id =
       existing?.id ||

@@ -176,4 +176,61 @@ describe("saved keyword search per-keyword records", () => {
     expect(list[0].stats.totalHits).toBe(9);
     expect(Array.from(savedStore.keys())).toEqual(["new-a"]);
   });
+
+  it("drops empty ghost records that never scanned anything", async () => {
+    const savedStore = mocks.stores.get(
+      "koodo-reader-keyword-search-saved/saved_results"
+    )!;
+    for (const keyword of ["齁齁", "玉足", "嫩足"]) {
+      savedStore.set(`ghost-${keyword}`, {
+        ...makePayload([keyword]),
+        id: `ghost-${keyword}`,
+        createdAt: 100,
+        updatedAt: 100,
+        completed: false,
+        stats: {
+          totalBooks: 30525,
+          scannedBooks: 0,
+          matchedBooks: 0,
+          totalHits: 0,
+          skippedBooks: 0,
+          skippedFormats: {},
+        },
+      });
+    }
+    savedStore.set("good", {
+      ...makePayload(["齁"], [makeHit("b1", { 齁: 9 })]),
+      id: "good",
+      createdAt: 200,
+      updatedAt: 200,
+      completed: true,
+    });
+    const list = await listSavedKeywordSearches();
+    expect(list.map((item) => item.id)).toEqual(["good"]);
+    expect(Array.from(savedStore.keys())).toEqual(["good"]);
+  });
+
+  it("does not overwrite existing hits with an empty initial search snapshot", async () => {
+    await saveKeywordSearchMany([
+      makePayload(["齁"], [makeHit("b1", { 齁: 9 })]),
+    ], { updatedAt: 100, completed: true });
+    const initial = await saveKeywordSearchMany([
+      {
+        ...makePayload(["齁", "玉足"]),
+        stats: {
+          totalBooks: 3,
+          scannedBooks: 0,
+          matchedBooks: 0,
+          totalHits: 0,
+          skippedBooks: 0,
+          skippedFormats: {},
+        },
+      },
+    ], { updatedAt: 200, completed: false });
+    expect(initial).toEqual([]);
+    const list = await listSavedKeywordSearches();
+    expect(list).toHaveLength(1);
+    expect(list[0].keywords).toEqual(["齁"]);
+    expect(list[0].stats.totalHits).toBe(9);
+  });
 });

@@ -1416,9 +1416,15 @@ const KeywordSearchDialog = ({
           ) : (
             <>
               <span className="keyword-search-job-text">
-                后台搜索完成：{searchJob.keywords.join(" ")} · 命中{" "}
-                {searchJob.result?.stats.matchedBooks ?? 0} 本 · 共{" "}
-                {searchJob.result?.stats.totalHits ?? 0} 次
+                {searchJob.cancelled
+                  ? `后台搜索已停止：${searchJob.keywords.join(" ")} · 已扫描 ${
+                      searchJob.result?.stats.scannedBooks ?? 0
+                    } 本，命中 ${searchJob.result?.stats.matchedBooks ?? 0} 本 · 共 ${
+                      searchJob.result?.stats.totalHits ?? 0
+                    } 次（已保留已扫描结果）`
+                  : `后台搜索完成：${searchJob.keywords.join(" ")} · 命中 ${
+                      searchJob.result?.stats.matchedBooks ?? 0
+                    } 本 · 共 ${searchJob.result?.stats.totalHits ?? 0} 次`}
               </span>
               <button
                 type="button"

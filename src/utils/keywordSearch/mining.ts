@@ -224,76 +224,106 @@ self.onmessage = async (event) => {
       request.onerror = () => reject(request.error);
       request.onsuccess = () => resolve(request.result);
     });
-    const store = db.transaction("book_text_index", "readonly").objectStore("book_text_index");
-    for (let i = 0; i < keys.length; i += 1) {
-      if (cancelled) break;
-      const key = keys[i];
+    const BATCH_SIZE = 20;
+    const fetchBatch = async (batchKeys) => {
       try {
-        const record = await new Promise((resolve) => {
-          const request = store.get(key);
-          request.onsuccess = () => resolve(request.result || null);
-          request.onerror = () => resolve(null);
+        return await new Promise((resolve) => {
+          const tx = db.transaction("book_text_index", "readonly");
+          const store = tx.objectStore("book_text_index");
+          const out = new Array(batchKeys.length).fill(null);
+          let settled = 0;
+          batchKeys.forEach((key, index) => {
+            try {
+              const request = store.get(key);
+              request.onsuccess = () => {
+                out[index] = request.result || null;
+                settled += 1;
+                if (settled === batchKeys.length) resolve(out);
+              };
+              request.onerror = () => {
+                settled += 1;
+                if (settled === batchKeys.length) resolve(out);
+              };
+            } catch (error) {
+              settled += 1;
+              if (settled === batchKeys.length) resolve(out);
+            }
+          });
+          if (!batchKeys.length) resolve(out);
         });
-        if (record && record.compressedChapters) {
-          let chapters = null;
-          try {
-            const compressed = record.compressedChapters instanceof Uint8Array
-              ? record.compressedChapters
-              : new Uint8Array(record.compressedChapters);
-            const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
-            const buffer = await new Response(stream).arrayBuffer();
-            const parsed = JSON.parse(new TextDecoder().decode(buffer));
-            if (Array.isArray(parsed)) chapters = parsed;
-          } catch (error) {
-            chapters = null;
-          }
-          if (chapters && chapters.length) {
-            const text = chapters.map((chapter) => (chapter && chapter.text) || "").join("\\n");
-            if (text) {
-              scanned += 1;
-              const haystack = hasLatin ? text.toLocaleLowerCase() : text;
-              const hits = {};
-              for (const keyword of keywords) {
-                if (!keyword) continue;
-                const needle = hasLatin ? keyword.toLocaleLowerCase() : keyword;
-                let index = haystack.indexOf(needle);
-                if (index === -1) continue;
-                const first = index;
-                let count = 0;
-                while (index !== -1) {
-                  count += 1;
-                  index = haystack.indexOf(needle, index + needle.length);
-                }
-                if (count > 0) {
-                  hits[keyword] = count;
-                  const sampleCount = sampleCounts[keyword] || 0;
-                  if (sampleCount < 2) {
-                    const start = Math.max(0, first - 42);
-                    const end = Math.min(text.length, first + needle.length + 66);
-                    const snippet = text.slice(start, end).replace(/\\s+/g, " ").trim();
-                    if (snippet) {
-                      samples.push({
-                        bookKey: key,
-                        keyword,
-                        text: (start > 0 ? "…" : "") + snippet + (end < text.length ? "…" : ""),
-                      });
-                      sampleCounts[keyword] = sampleCount + 1;
+      } catch (error) {
+        return new Array(batchKeys.length).fill(null);
+      }
+    };
+    for (let batchStart = 0; batchStart < keys.length; batchStart += BATCH_SIZE) {
+      if (cancelled) break;
+      const batchKeys = keys.slice(batchStart, batchStart + BATCH_SIZE);
+      const records = await fetchBatch(batchKeys);
+      for (let indexInBatch = 0; indexInBatch < batchKeys.length; indexInBatch += 1) {
+        if (cancelled) break;
+        const key = batchKeys[indexInBatch];
+        const record = records[indexInBatch];
+        try {
+          if (record && record.compressedChapters) {
+            let chapters = null;
+            try {
+              const compressed = record.compressedChapters instanceof Uint8Array
+                ? record.compressedChapters
+                : new Uint8Array(record.compressedChapters);
+              const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+              const buffer = await new Response(stream).arrayBuffer();
+              const parsed = JSON.parse(new TextDecoder().decode(buffer));
+              if (Array.isArray(parsed)) chapters = parsed;
+            } catch (error) {
+              chapters = null;
+            }
+            if (chapters && chapters.length) {
+              const text = chapters.map((chapter) => (chapter && chapter.text) || "").join("\\n");
+              if (text) {
+                scanned += 1;
+                const haystack = hasLatin ? text.toLocaleLowerCase() : text;
+                const hits = {};
+                for (const keyword of keywords) {
+                  if (!keyword) continue;
+                  const needle = hasLatin ? keyword.toLocaleLowerCase() : keyword;
+                  let index = haystack.indexOf(needle);
+                  if (index === -1) continue;
+                  const first = index;
+                  let count = 0;
+                  while (index !== -1) {
+                    count += 1;
+                    index = haystack.indexOf(needle, index + needle.length);
+                  }
+                  if (count > 0) {
+                    hits[keyword] = count;
+                    const sampleCount = sampleCounts[keyword] || 0;
+                    if (sampleCount < 2) {
+                      const start = Math.max(0, first - 42);
+                      const end = Math.min(text.length, first + needle.length + 66);
+                      const snippet = text.slice(start, end).replace(/\\s+/g, " ").trim();
+                      if (snippet) {
+                        samples.push({
+                          bookKey: key,
+                          keyword,
+                          text: (start > 0 ? "…" : "") + snippet + (end < text.length ? "…" : ""),
+                        });
+                        sampleCounts[keyword] = sampleCount + 1;
+                      }
                     }
                   }
                 }
-              }
-              if (Object.keys(hits).length) {
-                results.push({ bookKey: key, hits });
+                if (Object.keys(hits).length) {
+                  results.push({ bookKey: key, hits });
+                }
               }
             }
           }
+        } catch (error) {
+          // 单本书读取失败不影响整库统计
         }
-      } catch (error) {
-        // 单本书读取失败不影响整库统计
       }
-      if (i % 15 === 0 || i === keys.length - 1) {
-        self.postMessage({ type: "progress", processed: i + 1, total: keys.length });
-      }
+      const processed = Math.min(keys.length, batchStart + batchKeys.length);
+      self.postMessage({ type: "progress", processed, total: keys.length });
     }
     try { db.close(); } catch (error) {}
     self.postMessage({ type: "done", cancelled, results, samples, scanned });

@@ -6,8 +6,10 @@ import {
 
 const MAX_SAVED_SEARCHES = 50;
 
+// 已保存结果使用独立数据库，避免与当前会话共用同一 IndexedDB 数据库时
+// 第二个对象存储无法创建，导致保存与读取失败。
 const savedStore = localforage.createInstance({
-  name: "koodo-reader-keyword-search",
+  name: "koodo-reader-keyword-search-saved",
   storeName: "saved_results",
 });
 

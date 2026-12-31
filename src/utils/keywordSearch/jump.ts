@@ -4,7 +4,6 @@ import {
 } from "../../assets/lib/kookit-extra-browser.min";
 import { isReadingRawPDF } from "../common";
 import type { KeywordJumpTarget } from "./types";
-import { getIndexedBookChapters } from "./extract";
 
 const normalizeForCompare = (text: string): string =>
   (text || "")
@@ -48,6 +47,7 @@ interface DomJumpCandidate {
 const BLOCK_TAG_PATTERN =
   /^(P|DIV|LI|BLOCKQUOTE|H[1-6]|SECTION|ARTICLE|UL|OL|TABLE|TR|TD)$/;
 
+// Only used when the reader's own doSearch() cannot produce a result.
 const findBestBlockElementInDocument = (
   doc: Document,
   keyword: string,
@@ -81,14 +81,12 @@ const findBestBlockElementInDocument = (
     let exact = false;
     if (targetNorm) {
       const norm = normalizeForCompare(text);
-      if (norm.includes(targetNorm)) {
-        score += 400 + Math.min(norm.length, targetNorm.length);
-        exact = true;
-      } else if (
-        targetNorm.includes(norm) &&
-        norm.length >= Math.min(20, targetNorm.length * 0.6)
+      if (
+        norm.includes(targetNorm) ||
+        (targetNorm.includes(norm) &&
+          norm.length >= Math.min(20, targetNorm.length * 0.6))
       ) {
-        score += 400 + Math.min(norm.length, targetNorm.length);
+        score += 1_000_000 + Math.min(norm.length, targetNorm.length);
         exact = true;
       } else {
         score += countSharedBigrams(norm, targetNorm) * 8;
@@ -124,11 +122,7 @@ const collectDomJumpCandidates = (
       return;
     }
     if (!doc?.body) return;
-    const best = findBestBlockElementInDocument(
-      doc,
-      keyword,
-      snippetText
-    );
+    const best = findBestBlockElementInDocument(doc, keyword, snippetText);
     if (best) {
       candidates.push({
         el: best.el,
@@ -141,185 +135,6 @@ const collectDomJumpCandidates = (
   });
   candidates.sort((a, b) => b.score - a.score);
   return candidates;
-};
-
-const loadBudgetChapterDocument = async (
-  entry: any
-): Promise<Document | null> => {
-  try {
-    const section = entry?.text;
-    if (!section || typeof section.load !== "function") return null;
-    const chapterUrl = await section.load();
-    if (!chapterUrl) return null;
-    const response = await fetch(chapterUrl);
-    const html = await response.text();
-    return new DOMParser().parseFromString(html, "text/html");
-  } catch (error) {
-    return null;
-  }
-};
-
-const estimateChapterIndexBySize = (
-  chapterDocList: any[],
-  ratio: number
-): number => {
-  if (!chapterDocList.length) return 0;
-  const sizes = chapterDocList.map((entry) => {
-    const size = Number(entry?.text?.size);
-    return Number.isFinite(size) && size > 0 ? size : 1;
-  });
-  const total = sizes.reduce((sum, size) => sum + size, 0);
-  if (!total) return 0;
-  const targetSize = Math.max(0, Math.min(1, ratio)) * total;
-  let cumulative = 0;
-  for (let index = 0; index < sizes.length; index += 1) {
-    cumulative += sizes[index];
-    if (cumulative >= targetSize) return index;
-  }
-  return chapterDocList.length - 1;
-};
-
-const findChapterForTarget = async (
-  chapterDocList: any[],
-  keyword: string,
-  snippetText: string,
-  indexedChapters: { text: string }[]
-): Promise<{
-  index: number;
-  entry: any;
-  paragraphText: string;
-  score: number;
-  exact: boolean;
-} | null> => {
-  if (!Array.isArray(chapterDocList) || !chapterDocList.length) {
-    return null;
-  }
-  const fullTextNorm = normalizeForCompare(
-    indexedChapters.map((chapter) => chapter.text || "").join("\n")
-  );
-  if (!fullTextNorm) return null;
-  const targetNorm = normalizeForCompare(snippetText || "");
-  const keywordLower = (keyword || "").toLocaleLowerCase();
-  let position = -1;
-  if (targetNorm) {
-    position = fullTextNorm.indexOf(targetNorm);
-    if (position === -1) {
-      const keywordPos = targetNorm.toLocaleLowerCase().indexOf(keywordLower);
-      if (keywordPos !== -1) {
-        const start = Math.max(0, keywordPos - 24);
-        const probe = targetNorm.slice(start, start + 48);
-        if (probe) {
-          position = fullTextNorm.indexOf(probe);
-        }
-      }
-    }
-  }
-  // 摘要片段可能来自旧索引、跨段截断或与正文空白格式不同；片段没命中时
-  // 必须退回到关键词本身定位，不能据此判定“书籍里没有这个关键词”。
-  if (position === -1 && keywordLower) {
-    position = fullTextNorm.indexOf(keywordLower);
-  }
-  if (position === -1) return null;
-  const ratio = position / fullTextNorm.length;
-  const estimatedIndex = estimateChapterIndexBySize(
-    chapterDocList,
-    ratio
-  );
-  type ChapterMatch = {
-    index: number;
-    entry: any;
-    paragraphText: string;
-    score: number;
-    exact: boolean;
-  };
-  const offsets = [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8];
-  const tried = new Set<number>();
-  const tryChapter = async (
-    index: number
-  ): Promise<ChapterMatch | null> => {
-    if (index < 0 || index >= chapterDocList.length || tried.has(index)) {
-      return null;
-    }
-    tried.add(index);
-    const doc = await loadBudgetChapterDocument(chapterDocList[index]);
-    if (!doc) return null;
-    const candidate = findBestBlockElementInDocument(
-      doc,
-      keyword,
-      snippetText || undefined
-    );
-    if (!candidate) return null;
-    const exact = snippetText ? candidate.exact : true;
-    const score = snippetText ? candidate.score : 1;
-    if (snippetText && !exact && candidate.score < 16) {
-      return null;
-    }
-    return {
-      index,
-      entry: chapterDocList[index],
-      paragraphText: (candidate.el.textContent || "").trim(),
-      score,
-      exact,
-    };
-  };
-  const pickBetterChapter = (
-    current: ChapterMatch | null,
-    next: ChapterMatch | null
-  ): ChapterMatch | null => {
-    if (!next) return current;
-    if (
-      !current ||
-      (next.exact && !current.exact) ||
-      (next.exact === current.exact && next.score > current.score)
-    ) {
-      return next;
-    }
-    return current;
-  };
-  let best: ChapterMatch | null = null;
-  for (const offset of offsets) {
-    best = pickBetterChapter(
-      best,
-      await tryChapter(estimatedIndex + offset)
-    );
-    if (best?.exact) break;
-  }
-  // 章节大小差异很大时按比例估算可能偏离实际章节；关键词已经确认在全文
-  // 中存在，就继续向两边找完所有章节，避免误报“定位不到”。
-  if (!best) {
-    for (let distance = 9; distance < chapterDocList.length; distance++) {
-      best = pickBetterChapter(
-        best,
-        await tryChapter(estimatedIndex - distance)
-      );
-      if (best) break;
-      best = pickBetterChapter(
-        best,
-        await tryChapter(estimatedIndex + distance)
-      );
-      if (best) break;
-    }
-  }
-  return best;
-};
-
-const findJumpScroller = (
-  iframe: HTMLIFrameElement
-): HTMLElement | null => {
-  let parent = iframe.parentElement;
-  while (parent) {
-    const style = parent.ownerDocument.defaultView?.getComputedStyle(parent);
-    if (
-      parent.scrollHeight > parent.clientHeight + 4 &&
-      (parent.classList.contains("html-viewer-page") ||
-        style?.overflowY === "auto" ||
-        style?.overflowY === "scroll")
-    ) {
-      return parent;
-    }
-    parent = parent.parentElement;
-  }
-  return null;
 };
 
 const clearJumpHighlights = () => {
@@ -368,9 +183,7 @@ const highlightJumpTarget = (
     let position = 0;
     while (index !== -1) {
       if (index > position) {
-        fragment.appendChild(
-          doc.createTextNode(text.slice(position, index))
-        );
+        fragment.appendChild(doc.createTextNode(text.slice(position, index)));
       }
       const span = doc.createElement("span");
       span.className =
@@ -393,15 +206,28 @@ const highlightJumpTarget = (
 
 const scrollDomTargetIntoView = (candidate: DomJumpCandidate) => {
   const { el, doc, iframe } = candidate;
-  const scroller = findJumpScroller(iframe);
+  const scroller = (() => {
+    let parent = iframe.parentElement;
+    while (parent) {
+      const style = parent.ownerDocument.defaultView?.getComputedStyle(parent);
+      if (
+        parent.scrollHeight > parent.clientHeight + 4 &&
+        (parent.classList.contains("html-viewer-page") ||
+          style?.overflowY === "auto" ||
+          style?.overflowY === "scroll")
+      ) {
+        return parent;
+      }
+      parent = parent.parentElement;
+    }
+    return null;
+  })();
   const rect = el.getBoundingClientRect();
   if (scroller) {
     const scrollerRect = scroller.getBoundingClientRect();
     const iframeRect = iframe.getBoundingClientRect();
     const targetTop =
-      scroller.scrollTop +
-      (iframeRect.top - scrollerRect.top) +
-      rect.top;
+      scroller.scrollTop + (iframeRect.top - scrollerRect.top) + rect.top;
     scroller.scrollTop = Math.max(
       0,
       targetTop - scroller.clientHeight * 0.3
@@ -455,6 +281,27 @@ export const pickBestSearchResult = (
       .trim()
       .toLocaleLowerCase();
     let score = 0;
+    // 内置 doSearch() 的 text 是完整段落。优先选中包含本次摘要的段落，
+    // 章节标题只用于同一段文字出现多次时的次级排序。
+    if (targetText) {
+      const paragraphText = normalizeForCompare(
+        location.text || item?.excerpt || ""
+      );
+      if (paragraphText) {
+        if (
+          paragraphText.includes(targetText) ||
+          (targetText.includes(paragraphText) &&
+            paragraphText.length >=
+              Math.min(20, targetText.length * 0.6))
+        ) {
+          score += 1_000_000 + Math.min(paragraphText.length, targetText.length);
+        } else {
+          score += countSharedBigrams(paragraphText, targetText) * 8;
+        }
+      }
+    } else {
+      score += 1;
+    }
     if (targetChapter && chapter) {
       if (chapter === targetChapter) {
         score += 1000;
@@ -462,23 +309,8 @@ export const pickBestSearchResult = (
         chapter.includes(targetChapter) ||
         targetChapter.includes(chapter)
       ) {
-        score += 600;
+        score += 500;
       }
-    }
-    const paragraphText = normalizeForCompare(
-      location.text || item?.excerpt || ""
-    );
-    if (targetText && paragraphText) {
-      if (
-        paragraphText.includes(targetText) ||
-        targetText.includes(paragraphText)
-      ) {
-        score += 400 + Math.min(paragraphText.length, targetText.length);
-      } else {
-        score += countSharedBigrams(paragraphText, targetText) * 8;
-      }
-    } else if (!targetText) {
-      score += 1;
     }
     if (score > bestScore) {
       bestScore = score;
@@ -501,6 +333,16 @@ export const resolveSnippetKeyword = (
     ) ||
     keywords[0] ||
     ""
+  );
+};
+
+const hasUsableLocation = (location: any): boolean => {
+  if (!location || typeof location !== "object") return false;
+  return (
+    location.chapterDocIndex !== undefined ||
+    Boolean(location.chapterHref) ||
+    Boolean(location.cfi) ||
+    Boolean(location.text)
   );
 };
 
@@ -528,79 +370,15 @@ export const jumpToKeywordInBook = async (options: {
   } catch (styleError) {
     jumpStyle = "";
   }
+  clearJumpHighlights();
   try {
-    const candidates = collectDomJumpCandidates(
-      keyword,
-      target.snippetText
-    );
-    const bestCandidate = candidates[0];
-    if (bestCandidate) {
-      const hasSnippet = Boolean(
-        target.snippetText && normalizeForCompare(target.snippetText)
-      );
-      if (!hasSnippet || bestCandidate.exact) {
-        scrollDomTargetIntoView(bestCandidate);
-        highlightJumpTarget(bestCandidate, keyword, jumpStyle);
-        return true;
-      }
-    }
-    if (document.querySelector(".scrolling-html-viewer-page")) {
-      const chapterDocList = rendition?.chapterDocList;
-      if (
-        currentBook &&
-        Array.isArray(chapterDocList) &&
-        chapterDocList.length > 0 &&
-        typeof rendition?.goToPosition === "function"
-      ) {
-        try {
-          const { chapters } = await getIndexedBookChapters(
-            currentBook
-          );
-          const found = await findChapterForTarget(
-            chapterDocList,
-            keyword,
-            target.snippetText || "",
-            chapters
-          );
-          if (found) {
-            await rendition.goToPosition(
-              JSON.stringify({
-                text: found.paragraphText,
-                chapterTitle: found.entry?.label || "",
-                chapterDocIndex: found.index,
-                chapterHref: found.entry?.href || "",
-                count: "ignore",
-                percentage: "",
-                page: "",
-              })
-            );
-            const after = collectDomJumpCandidates(
-              keyword,
-              target.snippetText
-            )[0];
-            if (after) {
-              scrollDomTargetIntoView(after);
-              highlightJumpTarget(after, keyword, jumpStyle);
-            } else {
-              try {
-                rendition.highlightSearchNode?.(keyword, jumpStyle);
-              } catch (highlightError) {
-                // ignore
-              }
-            }
-            return true;
-          }
-        } catch (chapterJumpError) {
-          console.warn("按章节定位全书搜索命中失败:", chapterJumpError);
-        }
-      }
-      // 章节估算失败时继续走阅读器自身的搜索定位，不能直接判定为不存在。
-    }
+    // 直接复用阅读器原本的“书内搜索 → 定位 → 高亮”链路，
+    // 与左侧导航面板搜索结果的点击行为保持一致。
     if (rendition && typeof rendition.doSearch === "function") {
       try {
         const searchResults = await rendition.doSearch(keyword);
         const matched = pickBestSearchResult(searchResults, target);
-        if (matched) {
+        if (matched && hasUsableLocation(matched.location)) {
           const bookLocation = matched.location;
           await rendition.goToPosition(
             JSON.stringify({
@@ -616,23 +394,22 @@ export const jumpToKeywordInBook = async (options: {
               page: bookLocation.page,
             })
           );
-          try {
-            rendition.highlightSearchNode(
-              bookLocation.keyword || keyword,
-              jumpStyle
-            );
-          } catch (highlightError) {
-            console.warn("高亮全书搜索命中词失败:", highlightError);
-          }
+          rendition.highlightSearchNode?.(
+            bookLocation.keyword || keyword,
+            jumpStyle
+          );
           return true;
         }
       } catch (searchError) {
         console.warn("调用阅读器搜索定位关键词失败:", searchError);
       }
     }
-    if (bestCandidate) {
-      scrollDomTargetIntoView(bestCandidate);
-      highlightJumpTarget(bestCandidate, keyword, jumpStyle);
+    // 仅当阅读器自身搜索不可用或没有返回结果时，才退回到当前渲染 DOM 的
+    // 关键词查找与高亮。
+    const fallback = collectDomJumpCandidates(keyword, target.snippetText)[0];
+    if (fallback) {
+      scrollDomTargetIntoView(fallback);
+      highlightJumpTarget(fallback, keyword, jumpStyle);
       return true;
     }
     return false;
@@ -663,9 +440,7 @@ export const parseKeywordJumpFromHash = (
       bookKey: String(parsed.bookKey || bookKey || ""),
       keyword: String(parsed.keyword || ""),
       chapter: parsed.chapter ? String(parsed.chapter) : undefined,
-      snippetText: parsed.snippetText
-        ? String(parsed.snippetText)
-        : undefined,
+      snippetText: parsed.snippetText ? String(parsed.snippetText) : undefined,
     };
   } catch (error) {
     console.warn("解析全书搜索跳转参数失败:", error);

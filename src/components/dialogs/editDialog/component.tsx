@@ -9,7 +9,7 @@ import toast from "react-hot-toast";
 import DatabaseService from "../../../utils/storage/databaseService";
 import CoverUtil from "../../../utils/file/coverUtil";
 import { isElectron } from "react-device-detect";
-import { trimSpecialCharacters } from "../../../utils/common";
+import { formatDateToDay, trimSpecialCharacters } from "../../../utils/common";
 import { localAnalyzeBookTitle } from "../../../utils/request/aiCompletion";
 
 export interface EditDialogState {

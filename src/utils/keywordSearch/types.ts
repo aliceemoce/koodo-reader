@@ -50,6 +50,8 @@ export interface KeywordSearchStats {
   totalHits: number;
   skippedBooks: number;
   skippedFormats: Record<string, number>;
+  /** 统一语料清单里没有条目、尚未纳入检索的书数（与“格式不支持/无正文”的跳过区分开） */
+  unindexedBooks?: number;
 }
 
 export interface KeywordSearchResultPayload {

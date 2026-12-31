@@ -1617,6 +1617,14 @@ const KeywordSearchDialog = ({
                         跳过 {displayResult.stats.skippedBooks} 本
                       </span>
                     ) : null}
+                    {(displayResult.stats.unindexedBooks || 0) > 0 ? (
+                      <span
+                        className="keyword-search-stat-chip muted"
+                        title="这些书还没进入统一语料索引，本次检索没有覆盖它们"
+                      >
+                        未纳入语料 {displayResult.stats.unindexedBooks} 本
+                      </span>
+                    ) : null}
                     <span className="keyword-search-stat-chip subtle">
                       {displayResult.matchMode === "all"
                         ? "同时包含全部关键词"
@@ -1694,14 +1702,21 @@ const KeywordSearchDialog = ({
                 {displayResult.results.length === 0 ? (
                   <div className="keyword-search-empty">
                     <div className="keyword-search-empty-title">
-                      没有找到包含这些关键词的书籍
+                      {(displayResult.stats.unindexedBooks || 0) > 0
+                        ? "语料索引不完整，不能断定没有命中"
+                        : "没有找到包含这些关键词的书籍"}
                     </div>
                     <div className="keyword-search-empty-desc">
                       已扫描 {displayResult.stats.scannedBooks} 本本地书籍正文
-                      {displayResult.stats.skippedBooks > 0
-                        ? `，另有 ${displayResult.stats.skippedBooks} 本因无本地正文或格式不支持被跳过`
-                        : ""}
-                      。可尝试切换为“包含任意关键词”，或减少关键词数量。
+                      {(displayResult.stats.unindexedBooks || 0) > 0
+                        ? `，还有 ${displayResult.stats.unindexedBooks} 本尚未纳入统一语料索引（未检索），本次结果不完整；重新搜索会把它们补建进语料`
+                        : displayResult.stats.skippedBooks > 0
+                          ? `，另有 ${displayResult.stats.skippedBooks} 本因无本地正文或格式不支持被跳过`
+                          : ""}
+                      。
+                      {(displayResult.stats.unindexedBooks || 0) > 0
+                        ? ""
+                        : "可尝试切换为“包含任意关键词”，或减少关键词数量。"}
                     </div>
                   </div>
                 ) : (

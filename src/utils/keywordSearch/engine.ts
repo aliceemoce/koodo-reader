@@ -55,6 +55,7 @@ export const runKeywordSearch = async (
   const total = books.length;
   const skippedFormats: Record<string, number> = {};
   let skippedBooks = 0;
+  let unindexedBooks = 0;
   let scannedBooks = 0;
   let totalHits = 0;
   let cancelled = false;
@@ -67,6 +68,7 @@ export const runKeywordSearch = async (
     totalHits,
     skippedBooks,
     skippedFormats: { ...skippedFormats },
+    unindexedBooks,
   });
 
   if (!keywords.length) {
@@ -123,7 +125,13 @@ export const runKeywordSearch = async (
   for (const book of books) {
     const entry = manifest.books[book.key];
     const format = (book.format || "未知").toUpperCase();
-    if (!entry || entry.skipped) {
+    if (!entry) {
+      // 语料清单里没有这本书：它根本没被检索到，不能算作“跳过/无正文”，
+      // 否则界面会在只覆盖部分书库时显示“没有找到”。
+      unindexedBooks += 1;
+      continue;
+    }
+    if (entry.skipped) {
       skippedBooks += 1;
       skippedFormats[format] = (skippedFormats[format] || 0) + 1;
       continue;
@@ -152,6 +160,7 @@ export const runKeywordSearch = async (
       totalHits: snapshotTotalHits,
       skippedBooks,
       skippedFormats: { ...skippedFormats },
+      unindexedBooks,
     },
   });
 
@@ -177,6 +186,7 @@ export const runKeywordSearch = async (
           totalHits: snapshot.totalHits,
           skippedBooks,
           skippedFormats: { ...skippedFormats },
+          unindexedBooks,
         },
       };
     });

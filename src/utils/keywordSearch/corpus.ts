@@ -104,21 +104,18 @@ const createManifest = (): CorpusManifest => ({
 });
 
 export const loadCorpusManifest = async (): Promise<CorpusManifest | null> => {
-  try {
-    const manifest = await corpusStore.getItem<CorpusManifest>(MANIFEST_KEY);
-    if (
-      !manifest ||
-      manifest.version !== CORPUS_VERSION ||
-      manifest.shardSize !== CORPUS_SHARD_TARGET_CHARS ||
-      !manifest.books
-    ) {
-      return null;
-    }
-    return manifest;
-  } catch (error) {
-    console.warn("读取统一语料索引清单失败:", error);
+  // 读取异常（存储 IO/配额等）直接抛出，由调用方报错中断：
+  // 不能把“读失败”当成“没有清单”，否则调用方会把整份语料清空重建。
+  const manifest = await corpusStore.getItem<CorpusManifest>(MANIFEST_KEY);
+  if (
+    !manifest ||
+    manifest.version !== CORPUS_VERSION ||
+    manifest.shardSize !== CORPUS_SHARD_TARGET_CHARS ||
+    !manifest.books
+  ) {
     return null;
   }
+  return manifest;
 };
 
 const persistManifest = async (manifest: CorpusManifest): Promise<void> => {

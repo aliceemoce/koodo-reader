@@ -159,4 +159,32 @@ describe("unified corpus engine", () => {
     const finalManifest = await loadCorpusManifest();
     expect(Object.keys(finalManifest?.books || {}).sort()).toEqual(["b1", "b2", "b3"]);
   });
+
+  it("counts books missing from the corpus manifest as unindexed instead of skipped", async () => {
+    const books = [makeBook("b1", "书1"), makeBook("b2", "书2"), makeBook("b3", "书3")];
+    ["b1", "b2", "b3"].forEach((key) => {
+      mocks.chaptersByBook.set(key, [{ label: "正文", text: `${key} 齁 齁` }]);
+    });
+    let cancel = false;
+    const interrupted = await ensureUnifiedCorpus({
+      books,
+      onProgress: (progress) => {
+        if (progress.current >= 1) cancel = true;
+      },
+      shouldCancel: () => cancel,
+    });
+    expect(interrupted.cancelled).toBe(true);
+
+    const stopped = await runKeywordSearch({
+      books,
+      keywords: ["齁"],
+      matchMode: "any",
+      shouldCancel: () => true,
+    });
+    expect(stopped.cancelled).toBe(true);
+    expect(stopped.results).toEqual([]);
+    expect(stopped.stats.scannedBooks).toBe(1);
+    expect(stopped.stats.unindexedBooks).toBe(2);
+    expect(stopped.stats.skippedBooks).toBe(0);
+  });
 });

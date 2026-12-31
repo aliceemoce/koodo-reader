@@ -201,6 +201,7 @@ const KeywordSearchDialog = ({
   const [miningProgress, setMiningProgress] =
     useState<KeywordMiningProgress | null>(null);
   const [miningPlan, setMiningPlan] = useState<KeywordPlan | null>(null);
+  const [miningNote, setMiningNote] = useState("");
   const [miningResult, setMiningResult] = useState<KeywordMiningResult | null>(
     null
   );
@@ -548,25 +549,41 @@ const KeywordSearchDialog = ({
     setMiningRequirement(requirement);
     setMiningError("");
     setMiningPlan(null);
+    setMiningNote("");
     setMiningResult(null);
     setMiningIncluded([]);
     setMiningBlocked([]);
     setMiningProgress(null);
     miningCancelRef.current = false;
+    const buildLocalPlan = (): KeywordPlan => {
+      const fallback = buildFallbackKeywordPlan(requirement);
+      if (fallback.seeds.length || fallback.candidates.length) return fallback;
+      return {
+        seeds: parseKeywordQuery(requirement),
+        candidates: [],
+      };
+    };
     let plan: KeywordPlan;
     try {
       setMiningLoading(true);
       if (hasKeywordMiningAIModel()) {
-        plan = await analyzeKeywordRequirementWithAI(requirement);
-      } else {
-        plan = buildFallbackKeywordPlan(requirement);
-        if (!plan.seeds.length && !plan.candidates.length) {
-          plan = {
-            seeds: parseKeywordQuery(requirement),
-            candidates: [],
-          };
+        try {
+          plan = await analyzeKeywordRequirementWithAI(requirement);
+        } catch (aiError) {
+          const message =
+            aiError instanceof Error
+              ? aiError.message
+              : "AI 分析关键词需求失败";
+          plan = buildLocalPlan();
+          const note = `AI 找词失败（${message}），已改用本地规则拆词统计`;
+          setMiningNote(note);
+          toast(note);
         }
-        toast("未配置 AI 模型，已按输入内容直接拆词统计");
+      } else {
+        plan = buildLocalPlan();
+        const note = "未配置 AI 模型，已按输入内容直接拆词统计";
+        setMiningNote(note);
+        toast(note);
       }
     } catch (error) {
       const message =
@@ -1189,6 +1206,9 @@ const KeywordSearchDialog = ({
                 ? `；候选词：${miningPlan.candidates.join(" ")}`
                 : ""}
             </div>
+          ) : null}
+          {miningNote ? (
+            <div className="keyword-search-mining-plan">{miningNote}</div>
           ) : null}
           {miningError ? (
             <div className="keyword-search-mining-error">{miningError}</div>

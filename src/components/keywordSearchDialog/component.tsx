@@ -13,7 +13,6 @@ import {
   KeywordBookHit,
   KeywordJumpTarget,
   KeywordSearchBook,
-  KeywordSearchProgress,
   KeywordSearchResultPayload,
   KeywordSnippet,
   SavedKeywordSearchSummary,
@@ -24,7 +23,6 @@ import {
   matchChaptersAgainstKeywords,
   parseKeywordQuery,
 } from "../../utils/keywordSearch/matcher";
-import { runKeywordSearch } from "../../utils/keywordSearch/engine";
 import {
   clearBookTextIndex,
   getIndexedBookChapters,
@@ -32,12 +30,14 @@ import {
 import {
   deleteSavedKeywordSearch,
   getSavedKeywordSearchRecord,
-  listSavedKeywordSearchSummaries,
   saveCombinedKeywordSearch,
   saveKeywordSearchMany,
   saveKeywordSearchSession,
-  toSavedKeywordSearchSummary,
 } from "../../utils/keywordSearch/storage";
+import {
+  startKeywordSearchJob,
+  stopKeywordSearchJob,
+} from "../../utils/keywordSearch/job";
 import { clearUnifiedCorpus } from "../../utils/keywordSearch/corpus";
 import {
   extractKeywordsWithAI,
@@ -132,18 +132,6 @@ const formatTime = (timestamp: number) => {
   }
 };
 
-const mergeSavedRecords = (
-  prev: SavedKeywordSearchSummary[],
-  records: SavedKeywordSearchSummary[]
-): SavedKeywordSearchSummary[] => {
-  const ids = new Set(records.map((item) => item.id));
-  const merged = [...records, ...prev.filter((item) => !ids.has(item.id))];
-  return merged.sort(
-    (a, b) =>
-      (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
-  );
-};
-
 export interface KeywordSearchDialogProps {
   variant?: "dialog" | "page" | "reader";
   onClose?: () => void;
@@ -173,7 +161,15 @@ const KeywordSearchDialog = ({
   const setReaderGlobalSearchOpen = useKeywordSearchStore(
     (s) => s.setReaderGlobalSearchOpen
   );
-  const resetForNewSearch = useKeywordSearchStore((s) => s.resetForNewSearch);
+  const savedSearches = useKeywordSearchStore((s) => s.savedSearches);
+  const savedLoading = useKeywordSearchStore((s) => s.savedLoading);
+  const searchJob = useKeywordSearchStore((s) => s.searchJob);
+  const viewKeywordSearchJobResult = useKeywordSearchStore(
+    (s) => s.viewKeywordSearchJobResult
+  );
+  const dismissSearchJobNotice = useKeywordSearchStore(
+    (s) => s.dismissSearchJobNotice
+  );
   const currentBook = useAppStore((s) => s.book.currentBook);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
   const navigate = useNavigate();
@@ -183,15 +179,11 @@ const KeywordSearchDialog = ({
   );
   const [snippetLoadingBook, setSnippetLoadingBook] = useState("");
   const lastAutoJumpRef = useRef("");
-  const [searching, setSearching] = useState(false);
-  const [stopping, setStopping] = useState(false);
-  const [progress, setProgress] = useState<KeywordSearchProgress | null>(null);
-  const [savedSearches, setSavedSearches] = useState<
-    SavedKeywordSearchSummary[]
-  >([]);
-  const [savedLoading, setSavedLoading] = useState(false);
+  const searching = Boolean(searchJob?.running);
+  const stopping = Boolean(searchJob?.running && searchJob?.stopping);
+  const progress = searchJob?.running ? searchJob?.progress || null : null;
   const [saving, setSaving] = useState(false);
-  const [autoSaved, setAutoSaved] = useState(false);
+  const autoSaved = Boolean(activeResultId);
   const [aiKeywordLoading, setAiKeywordLoading] = useState(false);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
   const [viewingSavedId, setViewingSavedId] = useState("");
@@ -216,7 +208,6 @@ const KeywordSearchDialog = ({
   const [miningIncluded, setMiningIncluded] = useState<string[]>([]);
   const [miningBlocked, setMiningBlocked] = useState<string[]>([]);
   const miningCancelRef = useRef(false);
-  const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const resultMoreRef = useRef<HTMLDivElement | null>(null);
@@ -245,16 +236,7 @@ const KeywordSearchDialog = ({
   }, []);
 
   const refreshSavedSearches = useCallback(async () => {
-    setSavedLoading(true);
-    try {
-      const list = await listSavedKeywordSearchSummaries();
-      setSavedSearches(list);
-    } catch (error) {
-      console.error("读取已保存搜索失败:", error);
-      toast.error("读取已保存搜索结果失败");
-    } finally {
-      setSavedLoading(false);
-    }
+    await useKeywordSearchStore.getState().refreshSavedSearches();
   }, []);
 
   useEffect(() => {
@@ -354,16 +336,16 @@ const KeywordSearchDialog = ({
   }, [isActive, activeResult, tab, resultView]);
 
   useEffect(() => {
-    return () => {
-      cancelRef.current = true;
-    };
-  }, []);
-
-  useEffect(() => {
     if (tab === "saved") {
       setVisibleSavedCount(INITIAL_VISIBLE_SAVED);
     }
   }, [tab]);
+
+  useEffect(() => {
+    setExpandedBooks({});
+    setActiveSnippetKey("");
+    setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
+  }, [activeResultId]);
 
   useEffect(() => {
     if (tab !== "saved") return;
@@ -390,24 +372,16 @@ const KeywordSearchDialog = ({
     if (!isDialog || !isOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (searching) {
-          cancelRef.current = true;
-          setStopping(true);
-        } else {
-          setIsOpen(false);
-        }
+        // 关闭弹窗不打断后台搜索；搜索会继续在后台进行
+        setIsOpen(false);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isDialog, isOpen, searching]);
+  }, [isDialog, isOpen]);
 
   const closeDialog = () => {
-    if (searching) {
-      cancelRef.current = true;
-      setStopping(true);
-      return;
-    }
+    // 关闭弹窗/侧栏不会取消后台搜索
     if (isDialog) {
       setIsOpen(false);
     } else {
@@ -417,8 +391,7 @@ const KeywordSearchDialog = ({
 
   const handleSearch = async (overrideKeywords?: string[]) => {
     if (searching) {
-      cancelRef.current = true;
-      setStopping(true);
+      stopKeywordSearchJob();
       return;
     }
     const parsedKeywords = parseKeywordQuery(query);
@@ -428,163 +401,9 @@ const KeywordSearchDialog = ({
       inputRef.current?.focus();
       return;
     }
-    const previousResult = useKeywordSearchStore.getState().activeResult;
-    if (previousResult && !autoSaved) {
-      try {
-        const records = await saveKeywordSearchMany([previousResult]);
-        setSavedSearches((prev) =>
-          mergeSavedRecords(prev, records.map(toSavedKeywordSearchSummary))
-        );
-      } catch (error) {
-        console.error("保留上一次搜索结果失败:", error);
-      }
-    }
-
-    resetForNewSearch();
-    setExpandedBooks({});
     setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
-    setAutoSaved(false);
-    setProgress(null);
-    setSearching(true);
-    setStopping(false);
-    cancelRef.current = false;
-    let latestSnapshot: KeywordSearchResultPayload | null = null;
-    let saveErrorNotified = false;
-    let saveQueue: Promise<unknown> = Promise.resolve();
-
-    const upsertRecord = (
-      payload: KeywordSearchResultPayload,
-      meta: { completed: boolean; cancelled: boolean },
-      keywordPayloads?: KeywordSearchResultPayload[]
-    ): Promise<string | null> => {
-      latestSnapshot = payload;
-      const task = saveQueue.then(async () => {
-        try {
-          const savedAt = Date.now();
-          const saveMeta = {
-            updatedAt: savedAt,
-            completed: meta.completed,
-            cancelled: meta.cancelled,
-          };
-          const combinedRecord =
-            payload.keywords.length > 1
-              ? await saveCombinedKeywordSearch(payload, saveMeta)
-              : null;
-          const records = await saveKeywordSearchMany(
-            keywordPayloads && keywordPayloads.length
-              ? keywordPayloads
-              : [payload],
-            saveMeta
-          );
-          const merged = combinedRecord
-            ? [combinedRecord, ...records]
-            : records;
-          setSavedSearches((prev) =>
-            mergeSavedRecords(
-              prev,
-              merged.map(toSavedKeywordSearchSummary)
-            )
-          );
-          return combinedRecord?.id || records[0]?.id || null;
-        } catch (error) {
-          console.error("自动保存搜索进度失败:", error);
-          if (!saveErrorNotified) {
-            saveErrorNotified = true;
-            toast.error("自动保存搜索结果失败");
-          }
-          return null;
-        }
-      });
-      saveQueue = task;
-      return task;
-    };
-
-    try {
-      const rawBooks = await BookUtil.getAllBooks();
-      const books = Array.isArray(rawBooks) ? rawBooks : [];
-      booksRef.current = books as KeywordSearchBook[];
-      if (books.length === 0) {
-        toast.error("书架里还没有书籍");
-        return;
-      }
-      const initialPayload: KeywordSearchResultPayload = {
-        query: keywords.join(" "),
-        keywords,
-        matchMode,
-        results: [],
-        stats: {
-          totalBooks: books.length,
-          scannedBooks: 0,
-          matchedBooks: 0,
-          totalHits: 0,
-          skippedBooks: 0,
-          skippedFormats: {},
-        },
-      };
-      void upsertRecord(initialPayload, {
-        completed: false,
-        cancelled: false,
-      });
-      const result = await runKeywordSearch({
-        books: books as KeywordSearchBook[],
-        keywords,
-        matchMode,
-        onProgress: (item) => setProgress(item),
-        onPartial: (snapshot, snapshotKeywordPayloads) => {
-          void upsertRecord(
-            snapshot,
-            {
-              completed: false,
-              cancelled: false,
-            },
-            snapshotKeywordPayloads
-          );
-        },
-        shouldCancel: () => cancelRef.current,
-      });
-      const payload: KeywordSearchResultPayload = {
-        query: result.query,
-        keywords: result.keywords,
-        matchMode: result.matchMode,
-        results: result.results,
-        stats: result.stats,
-      };
-      const finalRecordId = await upsertRecord(
-        payload,
-        {
-          completed: !result.cancelled,
-          cancelled: result.cancelled,
-        },
-        result.keywordResults
-      );
-      setActiveResult(payload);
-      setActiveResultId(finalRecordId);
-      setAutoSaved(Boolean(finalRecordId));
-      const savedSuffix = finalRecordId ? "，已自动保存" : "";
-      if (result.cancelled) {
-        toast(
-          `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本${savedSuffix}`
-        );
-      } else {
-        toast.success(
-          `搜索完成：命中 ${result.stats.matchedBooks} 本，共 ${result.stats.totalHits} 次${savedSuffix}`
-        );
-      }
-    } catch (error) {
-      if (latestSnapshot) {
-        await upsertRecord(latestSnapshot, {
-          completed: false,
-          cancelled: true,
-        });
-      }
-      console.error("全书搜索失败:", error);
-      toast.error(
-        error instanceof Error ? `搜索失败：${error.message}` : "搜索失败"
-      );
-    } finally {
-      setSearching(false);
-      setStopping(false);
-    }
+    // 搜索任务放到后台运行：不重置正在查看的结果，也不阻塞浏览其它书和已保存结果
+    void startKeywordSearchJob(keywords, matchMode);
   };
 
   const handleAIExtractKeywords = async () => {
@@ -640,7 +459,6 @@ const KeywordSearchDialog = ({
       if (!savedId) savedId = records[0]?.id || null;
       setActiveResultId(savedId);
       await refreshSavedSearches();
-      setAutoSaved(true);
       toast.success("搜索结果已保存");
     } catch (error) {
       console.error("保存搜索结果失败:", error);
@@ -653,7 +471,12 @@ const KeywordSearchDialog = ({
   const handleDeleteSaved = async (id: string) => {
     try {
       await deleteSavedKeywordSearch(id);
-      setSavedSearches((prev) => prev.filter((item) => item.id !== id));
+      useKeywordSearchStore.setState((state) => ({
+        savedSearches: state.savedSearches.filter((item) => item.id !== id),
+      }));
+      if (useKeywordSearchStore.getState().activeResultId === id) {
+        setActiveResultId(null);
+      }
       toast.success("已删除保存的搜索");
     } catch (error) {
       console.error("删除保存的搜索失败:", error);
@@ -662,7 +485,8 @@ const KeywordSearchDialog = ({
   };
 
   const handleViewSaved = async (item: SavedKeywordSearchSummary) => {
-    if (searching || viewingSavedId) return;
+    // 后台搜索期间也可以查看其它已保存结果，不打断正在进行的搜索
+    if (viewingSavedId) return;
     setViewingSavedId(item.id);
     try {
       const record = await getSavedKeywordSearchRecord(item.id);
@@ -684,8 +508,6 @@ const KeywordSearchDialog = ({
       setActiveResultId(record.id);
       setAiSummary("");
       setScrollTop(0);
-      setProgress(null);
-      setAutoSaved(true);
       setExpandedBooks({});
       setVisibleResultCount(INITIAL_VISIBLE_RESULTS);
       setTab("results");
@@ -698,7 +520,6 @@ const KeywordSearchDialog = ({
   };
 
   const handleToggleKeywordTag = (keyword: string) => {
-    if (searching) return;
     const current = useKeywordSearchStore.getState().query;
     setQuery(toggleKeywordInQuery(current, keyword));
   };
@@ -1205,7 +1026,6 @@ const KeywordSearchDialog = ({
               }
             }}
             placeholder="输入关键词，多个关键词用空格分隔（如：黑雨 飞船）"
-            disabled={searching}
           />
           <button
             type="button"
@@ -1219,7 +1039,6 @@ const KeywordSearchDialog = ({
             type="button"
             className="keyword-search-btn ghost ai"
             onClick={handleToggleMiningPanel}
-            disabled={searching}
             title="让 AI 根据需求提出种子词和候选词，再对全库正文统计出现概率、目标覆盖率和提升度，可勾选使用或屏蔽"
           >
             {miningOpen ? "✦ 收起 AI 找词" : "✦ AI 找词与统计"}
@@ -1246,7 +1065,6 @@ const KeywordSearchDialog = ({
                         ? "点击从搜索框移除该关键词"
                         : "点击添加到搜索框，可连续点击多个标签组合多个关键词"
                     }
-                    disabled={searching}
                     onClick={() => handleToggleKeywordTag(keyword)}
                   >
                     {keyword}
@@ -1268,7 +1086,6 @@ const KeywordSearchDialog = ({
                 type="button"
                 className={matchMode === "all" ? "active" : ""}
                 onClick={() => setMatchMode("all")}
-                disabled={searching}
               >
                 同时包含全部关键词
               </button>
@@ -1276,7 +1093,6 @@ const KeywordSearchDialog = ({
                 type="button"
                 className={matchMode === "any" ? "active" : ""}
                 onClick={() => setMatchMode("any")}
-                disabled={searching}
               >
                 包含任意关键词
               </button>
@@ -1289,7 +1105,6 @@ const KeywordSearchDialog = ({
                 className="keyword-search-token keyword-search-token-button"
                 key={keyword}
                 title="点击从搜索框移除该关键词"
-                disabled={searching}
                 onClick={() => handleToggleKeywordTag(keyword)}
               >
                 {keyword} ×
@@ -1335,7 +1150,7 @@ const KeywordSearchDialog = ({
               type="button"
               className="keyword-search-btn primary"
               onClick={() => void handleStartKeywordMining()}
-              disabled={miningLoading || searching}
+              disabled={miningLoading}
             >
               {miningLoading
                 ? "AI 分析中…"
@@ -1548,6 +1363,65 @@ const KeywordSearchDialog = ({
         </button>
       </div>
 
+      {searchJob && (searchJob.running || searchJob.hasUnviewedResult) ? (
+        <div
+          className={`keyword-search-job-bar ${
+            searchJob.running ? "running" : "done"
+          }`}
+        >
+          {searchJob.running ? (
+            <>
+              <span className="keyword-search-job-text">
+                后台搜索中：{searchJob.keywords.join(" ")}
+                {progress
+                  ? ` · ${
+                      progress.phase === "matching"
+                        ? "检索语料"
+                        : progress.phase === "done"
+                          ? "完成"
+                          : "建立语料"
+                    } ${progress.current}/${progress.total}`
+                  : " · 准备中"}
+                ；关闭弹窗、查看其它书籍或已保存结果都不会中断
+              </span>
+              <button
+                type="button"
+                className="keyword-search-btn small danger"
+                disabled={stopping}
+                onClick={() => stopKeywordSearchJob()}
+              >
+                {stopping ? "正在停止…" : "停止搜索"}
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="keyword-search-job-text">
+                后台搜索完成：{searchJob.keywords.join(" ")} · 命中{" "}
+                {searchJob.result?.stats.matchedBooks ?? 0} 本 · 共{" "}
+                {searchJob.result?.stats.totalHits ?? 0} 次
+              </span>
+              <button
+                type="button"
+                className="keyword-search-btn small primary"
+                onClick={() => {
+                  viewKeywordSearchJobResult();
+                  setTab("results");
+                }}
+              >
+                查看本次结果
+              </button>
+              <button
+                type="button"
+                className="keyword-search-btn small ghost"
+                onClick={dismissSearchJobNotice}
+              >
+                忽略
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+
       <div
         className="keyword-search-body"
         ref={bodyRef}
@@ -1602,7 +1476,6 @@ const KeywordSearchDialog = ({
                                   ? "点击从搜索框移除该关键词"
                                   : "点击添加到搜索框，可连续点击多个标签组合多个关键词"
                               }
-                              disabled={searching}
                               onClick={() => handleToggleKeywordTag(keyword)}
                             >
                               {keyword}
@@ -1634,7 +1507,7 @@ const KeywordSearchDialog = ({
                         type="button"
                         className="keyword-search-btn small primary"
                         onClick={() => void handleViewSaved(item)}
-                        disabled={searching || Boolean(viewingSavedId)}
+                        disabled={Boolean(viewingSavedId)}
                       >
                         {viewingSavedId === item.id ? "正在打开…" : "查看"}
                       </button>
@@ -1697,7 +1570,7 @@ const KeywordSearchDialog = ({
                   />
                 </div>
                 <div className="keyword-search-progress-note">
-                  首次使用会解析书籍并构建统一的连续语料索引，之后所有书按同一份语料检索，速度只与文字总量有关；可随时点击“停止搜索”。
+                  首次使用会解析书籍并构建统一的连续语料索引，之后所有书按同一份语料检索，速度只与文字总量有关。搜索在后台运行：可以关闭弹窗、去书架或阅读页看其它书、查看已保存结果，也可以随时点击“停止搜索”。
                 </div>
               </div>
             ) : null}

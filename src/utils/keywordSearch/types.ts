@@ -71,6 +71,12 @@ export interface SavedKeywordSearch extends KeywordSearchResultPayload {
   identityKey?: string;
 }
 
+/** 已保存搜索的轻量摘要：列表只读摘要，避免把每个关键词的完整命中片段整包读进内存 */
+export interface SavedKeywordSearchSummary
+  extends Omit<SavedKeywordSearch, "results"> {
+  resultCount?: number;
+}
+
 export interface KeywordSearchProgress {
   phase: "extracting" | "matching" | "done";
   current: number;

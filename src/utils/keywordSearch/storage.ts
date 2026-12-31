@@ -3,6 +3,7 @@ import {
   KeywordBookHit,
   KeywordSearchResultPayload,
   SavedKeywordSearch,
+  SavedKeywordSearchSummary,
 } from "./types";
 import { normalizeKeywordSet } from "./identity";
 
@@ -15,6 +16,12 @@ const savedStore = localforage.createInstance({
   storeName: "saved_results",
 });
 
+// 列表用的轻量摘要单独存放：打开已保存列表只需读摘要，不用逐个读回完整结果。
+const summaryStore = localforage.createInstance({
+  name: "koodo-reader-keyword-search-summary",
+  storeName: "saved_summaries",
+});
+
 const sessionStore = localforage.createInstance({
   name: "koodo-reader-keyword-search",
   storeName: "current_session",
@@ -24,12 +31,30 @@ export interface KeywordSearchSession {
   query: string;
   matchMode: "all" | "any";
   activeResult: KeywordSearchResultPayload | null;
+  activeResultId?: string | null;
   tab: "results" | "saved";
   resultView: "cards" | "matrix";
   aiSummary: string;
   scrollTop: number;
   updatedAt: number;
 }
+
+export const toSavedKeywordSearchSummary = (
+  record: SavedKeywordSearch
+): SavedKeywordSearchSummary => {
+  const { results, ...rest } = record;
+  return { ...rest, resultCount: (results || []).length };
+};
+
+const writeSavedSummary = async (
+  record: SavedKeywordSearch
+): Promise<void> => {
+  try {
+    await summaryStore.setItem(record.id, toSavedKeywordSearchSummary(record));
+  } catch (error) {
+    console.warn("写入关键词搜索摘要失败:", error);
+  }
+};
 
 export const saveKeywordSearchSession = async (
   session: Omit<KeywordSearchSession, "updatedAt">
@@ -265,6 +290,14 @@ export const listSavedKeywordSearches = async (): Promise<
         .filter((item) => !removedIds.has(item.id))
         .map((item) => savedStore.setItem(item.id, item))
     );
+    await Promise.all(
+      Array.from(removedIds).map((id) => summaryStore.removeItem(id))
+    );
+    await Promise.all(
+      Array.from(changed.values())
+        .filter((item) => !removedIds.has(item.id))
+        .map((item) => writeSavedSummary(item))
+    );
   } catch (error) {
     console.warn("迁移保存的关键词结果失败:", error);
   }
@@ -272,6 +305,73 @@ export const listSavedKeywordSearches = async (): Promise<
     (a, b) =>
       (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
   );
+};
+
+export const getSavedKeywordSearchRecord = async (
+  id: string
+): Promise<SavedKeywordSearch | null> => {
+  if (!id) return null;
+  try {
+    return (await savedStore.getItem<SavedKeywordSearch>(id)) || null;
+  } catch (error) {
+    console.warn("读取已保存搜索结果失败:", error);
+    return null;
+  }
+};
+
+/**
+ * 列出已保存搜索的摘要。优先只读摘要库；若摘要缺失（旧版本记录）
+ * 则按完整记录重建一次摘要。
+ */
+export const listSavedKeywordSearchSummaries = async (): Promise<
+  SavedKeywordSearchSummary[]
+> => {
+  try {
+    const savedKeys = await savedStore.keys();
+    const summaryKeys = await summaryStore.keys();
+    const savedKeySet = new Set(savedKeys);
+    const staleSummaryKeys = summaryKeys.filter((key) => !savedKeySet.has(key));
+    if (staleSummaryKeys.length) {
+      await Promise.all(
+        staleSummaryKeys.map((key) => summaryStore.removeItem(key))
+      );
+    }
+    const loaded = await Promise.all(
+      savedKeys.map((key) =>
+        summaryStore.getItem<SavedKeywordSearchSummary>(key)
+      )
+    );
+    const complete =
+      loaded.length === savedKeys.length &&
+      loaded.every((item) => Boolean(item?.id));
+    if (complete) {
+      return (loaded as SavedKeywordSearchSummary[]).sort(
+        (a, b) =>
+          (b.updatedAt ?? b.createdAt ?? 0) -
+          (a.updatedAt ?? a.createdAt ?? 0)
+      );
+    }
+    // 摘要缺失：用完整记录（含旧记录迁移/清理）重建摘要
+    const records = await listSavedKeywordSearches();
+    const summaries = records.map(toSavedKeywordSearchSummary);
+    await Promise.all(
+      summaries.map((summary) => summaryStore.setItem(summary.id, summary))
+    );
+    const recordIds = new Set(records.map((item) => item.id));
+    const allSummaryKeys = await summaryStore.keys();
+    await Promise.all(
+      allSummaryKeys
+        .filter((key) => !recordIds.has(key))
+        .map((key) => summaryStore.removeItem(key))
+    );
+    return summaries.sort(
+      (a, b) =>
+        (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
+    );
+  } catch (error) {
+    console.warn("读取已保存搜索摘要失败:", error);
+    return [];
+  }
 };
 
 export interface SaveKeywordSearchMeta {
@@ -309,9 +409,9 @@ export const saveKeywordSearchMany = async (
   if (!byIdentity.size) return [];
 
   const now = Date.now();
-  let existingByKey = new Map<string, SavedKeywordSearch>();
+  let existingByKey = new Map<string, SavedKeywordSearchSummary>();
   try {
-    const existing = await listSavedKeywordSearches();
+    const existing = await listSavedKeywordSearchSummaries();
     existingByKey = new Map(
       existing
         .filter((item) => item.kind !== "combination")
@@ -332,7 +432,7 @@ export const saveKeywordSearchMany = async (
     // 保存下来的命中结果清成 0 次；等有结果或本次搜索完成后再覆盖。
     if (
       existing &&
-      (existing.results || []).length > 0 &&
+      (existing.resultCount || 0) > 0 &&
       (payload.results || []).length === 0 &&
       !meta.completed
     ) {
@@ -361,7 +461,8 @@ export const saveKeywordSearchMany = async (
       identityKey: identity,
     };
     await savedStore.setItem(record.id, record);
-    existingByKey.set(identity, record);
+    await writeSavedSummary(record);
+    existingByKey.set(identity, toSavedKeywordSearchSummary(record));
     saved.push(record);
   }
 
@@ -372,6 +473,9 @@ export const saveKeywordSearchMany = async (
       const overflow = all.slice(MAX_SAVED_SEARCHES);
       await Promise.all(
         overflow.map((item) => savedStore.removeItem(item.id))
+      );
+      await Promise.all(
+        overflow.map((item) => summaryStore.removeItem(item.id))
       );
     }
   } catch (error) {
@@ -399,9 +503,9 @@ export const saveCombinedKeywordSearch = async (
   const matchMode = payload.matchMode;
   const identityKey = getCombinationIdentityKey(keywords, matchMode);
   const now = Date.now();
-  let existing: SavedKeywordSearch | null = null;
+  let existing: SavedKeywordSearchSummary | null = null;
   try {
-    const all = await listSavedKeywordSearches();
+    const all = await listSavedKeywordSearchSummaries();
     existing =
       all.find(
         (item) =>
@@ -412,7 +516,7 @@ export const saveCombinedKeywordSearch = async (
   }
   if (
     existing &&
-    (existing.results || []).length > 0 &&
+    (existing.resultCount || 0) > 0 &&
     (payload.results || []).length === 0 &&
     !meta.completed
   ) {
@@ -435,6 +539,7 @@ export const saveCombinedKeywordSearch = async (
     identityKey,
   };
   await savedStore.setItem(record.id, record);
+  await writeSavedSummary(record);
   try {
     const keys = await savedStore.keys();
     if (keys.length > MAX_SAVED_SEARCHES) {
@@ -442,6 +547,9 @@ export const saveCombinedKeywordSearch = async (
       const overflow = all.slice(MAX_SAVED_SEARCHES);
       await Promise.all(
         overflow.map((item) => savedStore.removeItem(item.id))
+      );
+      await Promise.all(
+        overflow.map((item) => summaryStore.removeItem(item.id))
       );
     }
   } catch (error) {
@@ -465,4 +573,9 @@ export const deleteSavedKeywordSearch = async (
   id: string
 ): Promise<void> => {
   await savedStore.removeItem(id);
+  try {
+    await summaryStore.removeItem(id);
+  } catch (error) {
+    console.warn("删除关键词搜索摘要失败:", error);
+  }
 };

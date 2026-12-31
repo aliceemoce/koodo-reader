@@ -159,6 +159,139 @@ export const extractChaptersFromZip = async (
   return chapters;
 };
 
+const decodeZipHref = (href: string): string => {
+  const clean = (href || "").split("#")[0].replace(/\\/g, "/").trim();
+  try {
+    return decodeURIComponent(clean);
+  } catch (error) {
+    return clean;
+  }
+};
+
+const resolveZipPath = (baseDir: string, href: string): string => {
+  const decoded = decodeZipHref(href);
+  const joined = decoded.startsWith("/")
+    ? decoded.slice(1)
+    : baseDir
+    ? baseDir.replace(/\/+$/, "") + "/" + decoded
+    : decoded;
+  const parts: string[] = [];
+  joined.split("/").forEach((part) => {
+    if (!part || part === ".") return;
+    if (part === "..") {
+      parts.pop();
+      return;
+    }
+    parts.push(part);
+  });
+  return parts.join("/");
+};
+
+const getXmlAttr = (tag: string, name: string): string => {
+  const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, "i"));
+  return match ? match[2] ?? match[3] ?? "" : "";
+};
+
+const getEpubChapterLabel = (html: string, fallback: string): string => {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const headingMatch = html.match(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i);
+  const raw = (headingMatch?.[1] || titleMatch?.[1] || "").trim();
+  if (!raw) return fallback;
+  const label = raw
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return label ? label.slice(0, 80) : fallback;
+};
+
+export const extractChaptersFromEpub = async (
+  buffer: ArrayBuffer
+): Promise<BookChapterText[]> => {
+  const zip = await JSZip.loadAsync(buffer);
+  const entries = zip.files;
+  const lowerPathMap: Record<string, string> = {};
+  Object.keys(entries).forEach((name) => {
+    lowerPathMap[name.replace(/^\/+/, "").toLowerCase()] = name.replace(/^\/+/, "");
+  });
+  const findZipFile = (path: string) => {
+    const normalized = path.replace(/^\/+/, "");
+    const exact = entries[normalized];
+    if (exact && !exact.dir) return exact;
+    const mapped = lowerPathMap[normalized.toLowerCase()];
+    return mapped ? entries[mapped] : null;
+  };
+
+  let opfPath = "";
+  const containerFile = findZipFile("META-INF/container.xml");
+  if (containerFile) {
+    const containerXml = await containerFile.async("string");
+    const rootfileTag = (containerXml.match(/<rootfile\b[^>]*>/i) || [""])[0];
+    opfPath = decodeZipHref(getXmlAttr(rootfileTag, "full-path"));
+  }
+  if (!opfPath) return [];
+
+  const opfFile = findZipFile(opfPath);
+  if (!opfFile) return [];
+  const opfXml = await opfFile.async("string");
+  const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/")) : "";
+
+  const manifest: Record<string, { href: string; mediaType: string }> = {};
+  const itemTags = opfXml.match(/<item\b[^>]*>/gi) || [];
+  itemTags.forEach((tag) => {
+    const id = getXmlAttr(tag, "id");
+    const href = getXmlAttr(tag, "href");
+    if (id && href) {
+      manifest[id] = {
+        href,
+        mediaType: getXmlAttr(tag, "media-type").toLowerCase(),
+      };
+    }
+  });
+
+  const orderedPaths: string[] = [];
+  const seenPaths = new Set<string>();
+  const itemrefTags = opfXml.match(/<itemref\b[^>]*>/gi) || [];
+  itemrefTags.forEach((tag) => {
+    const idref = getXmlAttr(tag, "idref");
+    const item = idref ? manifest[idref] : null;
+    if (!item) return;
+    if (item.mediaType && !/html|xml/.test(item.mediaType)) return;
+    const path = resolveZipPath(opfDir, item.href);
+    const key = path.toLowerCase();
+    if (seenPaths.has(key)) return;
+    seenPaths.add(key);
+    orderedPaths.push(path);
+  });
+
+  if (orderedPaths.length === 0) {
+    Object.keys(entries)
+      .filter((name) => /\.(x?html?|xhtml)$/i.test(name) && !entries[name].dir)
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
+      .forEach((name) => {
+        const key = name.toLowerCase();
+        if (seenPaths.has(key)) return;
+        seenPaths.add(key);
+        orderedPaths.push(name);
+      });
+  }
+
+  const chapters: BookChapterText[] = [];
+  for (let i = 0; i < orderedPaths.length; i += 1) {
+    const file = findZipFile(orderedPaths[i]);
+    if (!file) continue;
+    const html = await file.async("string");
+    const text = htmlToPlainText(html);
+    if (!text) continue;
+    const fallbackLabel = `第 ${i + 1} 节`;
+    chapters.push({
+      label: getEpubChapterLabel(html, fallbackLabel),
+      text,
+    });
+  }
+  return chapters;
+};
+
 const extractPdfChapters = async (
   buffer: ArrayBuffer,
   password: string
@@ -285,6 +418,13 @@ export const extractBookChapters = async (
   );
   if (!originalBuffer) {
     throw new Error("书籍文件不存在");
+  }
+  if (format === "EPUB") {
+    try {
+      return await extractChaptersFromEpub(originalBuffer);
+    } catch (error) {
+      console.warn("EPUB 直接解析失败，回退解析器:", book.key, error);
+    }
   }
   return await extractWithRendition(book, originalBuffer);
 };

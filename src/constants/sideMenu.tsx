@@ -19,6 +19,11 @@ export const sideMenu = [
     icon: "cloud",
     mode: "book-source",
   },
+  {
+    name: "Duplicate Books",
+    icon: "copy-line",
+    mode: "duplicate-books",
+  },
 
   {
     name: "Notes",

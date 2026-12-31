@@ -199,11 +199,11 @@ const findChapterForTarget = async (
   );
   if (!fullTextNorm) return null;
   const targetNorm = normalizeForCompare(snippetText || "");
+  const keywordLower = (keyword || "").toLocaleLowerCase();
   let position = -1;
   if (targetNorm) {
     position = fullTextNorm.indexOf(targetNorm);
     if (position === -1) {
-      const keywordLower = keyword.toLocaleLowerCase();
       const keywordPos = targetNorm.toLocaleLowerCase().indexOf(keywordLower);
       if (keywordPos !== -1) {
         const start = Math.max(0, keywordPos - 24);
@@ -213,10 +213,11 @@ const findChapterForTarget = async (
         }
       }
     }
-  } else {
-    position = fullTextNorm
-      .toLocaleLowerCase()
-      .indexOf(keyword.toLocaleLowerCase());
+  }
+  // 摘要片段可能来自旧索引、跨段截断或与正文空白格式不同；片段没命中时
+  // 必须退回到关键词本身定位，不能据此判定“书籍里没有这个关键词”。
+  if (position === -1 && keywordLower) {
+    position = fullTextNorm.indexOf(keywordLower);
   }
   if (position === -1) return null;
   const ratio = position / fullTextNorm.length;
@@ -224,49 +225,79 @@ const findChapterForTarget = async (
     chapterDocList,
     ratio
   );
-  let best: {
+  type ChapterMatch = {
     index: number;
     entry: any;
     paragraphText: string;
     score: number;
     exact: boolean;
-  } | null = null;
+  };
   const offsets = [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8];
   const tried = new Set<number>();
-  for (const offset of offsets) {
-    const index = estimatedIndex + offset;
+  const tryChapter = async (
+    index: number
+  ): Promise<ChapterMatch | null> => {
     if (index < 0 || index >= chapterDocList.length || tried.has(index)) {
-      continue;
+      return null;
     }
     tried.add(index);
     const doc = await loadBudgetChapterDocument(chapterDocList[index]);
-    if (!doc) continue;
+    if (!doc) return null;
     const candidate = findBestBlockElementInDocument(
       doc,
       keyword,
       snippetText || undefined
     );
-    if (!candidate) continue;
+    if (!candidate) return null;
     const exact = snippetText ? candidate.exact : true;
     const score = snippetText ? candidate.score : 1;
     if (snippetText && !exact && candidate.score < 16) {
-      continue;
+      return null;
     }
+    return {
+      index,
+      entry: chapterDocList[index],
+      paragraphText: (candidate.el.textContent || "").trim(),
+      score,
+      exact,
+    };
+  };
+  const pickBetterChapter = (
+    current: ChapterMatch | null,
+    next: ChapterMatch | null
+  ): ChapterMatch | null => {
+    if (!next) return current;
     if (
-      !best ||
-      (exact && !best.exact) ||
-      (exact === best.exact && score > best.score)
+      !current ||
+      (next.exact && !current.exact) ||
+      (next.exact === current.exact && next.score > current.score)
     ) {
-      best = {
-        index,
-        entry: chapterDocList[index],
-        paragraphText: (candidate.el.textContent || "").trim(),
-        score,
-        exact,
-      };
+      return next;
     }
-    if (exact) {
-      break;
+    return current;
+  };
+  let best: ChapterMatch | null = null;
+  for (const offset of offsets) {
+    best = pickBetterChapter(
+      best,
+      await tryChapter(estimatedIndex + offset)
+    );
+    if (best?.exact) break;
+  }
+  // 章节大小差异很大时按比例估算可能偏离实际章节；关键词已经确认在全文
+  // 中存在，就继续向两边找完所有章节，避免误报“定位不到”。
+  if (!best) {
+    for (let distance = 9; distance < chapterDocList.length; distance++) {
+      best = pickBetterChapter(
+        best,
+        await tryChapter(estimatedIndex - distance)
+      );
+      if (best) break;
+      best = pickBetterChapter(
+        best,
+        await tryChapter(estimatedIndex + distance)
+      );
+      if (best) break;
     }
   }
   return best;
@@ -563,42 +594,56 @@ export const jumpToKeywordInBook = async (options: {
           console.warn("按章节定位全书搜索命中失败:", chapterJumpError);
         }
       }
-      return false;
+      // 章节估算失败时继续走阅读器自身的搜索定位，不能直接判定为不存在。
     }
-    if (!rendition || typeof rendition.doSearch !== "function") {
-      if (bestCandidate) {
-        scrollDomTargetIntoView(bestCandidate);
-        highlightJumpTarget(bestCandidate, keyword, jumpStyle);
-        return true;
+    if (rendition && typeof rendition.doSearch === "function") {
+      try {
+        const searchResults = await rendition.doSearch(keyword);
+        const matched = pickBestSearchResult(searchResults, target);
+        if (matched) {
+          const bookLocation = matched.location;
+          await rendition.goToPosition(
+            JSON.stringify({
+              text: bookLocation.text,
+              chapterTitle: bookLocation.chapterTitle,
+              chapterDocIndex: bookLocation.chapterDocIndex,
+              chapterHref: bookLocation.chapterHref,
+              count: Object.prototype.hasOwnProperty.call(bookLocation, "cfi")
+                ? "ignore"
+                : bookLocation.count,
+              percentage: bookLocation.percentage,
+              cfi: bookLocation.cfi,
+              page: bookLocation.page,
+            })
+          );
+          try {
+            rendition.highlightSearchNode(
+              bookLocation.keyword || keyword,
+              jumpStyle
+            );
+          } catch (highlightError) {
+            console.warn("高亮全书搜索命中词失败:", highlightError);
+          }
+          return true;
+        }
+      } catch (searchError) {
+        console.warn("调用阅读器搜索定位关键词失败:", searchError);
       }
-      return false;
     }
-    const searchResults = await rendition.doSearch(keyword);
-    const matched = pickBestSearchResult(searchResults, target);
-    if (!matched) return false;
-    const bookLocation = matched.location;
-    await rendition.goToPosition(
-      JSON.stringify({
-        text: bookLocation.text,
-        chapterTitle: bookLocation.chapterTitle,
-        chapterDocIndex: bookLocation.chapterDocIndex,
-        chapterHref: bookLocation.chapterHref,
-        count: Object.prototype.hasOwnProperty.call(bookLocation, "cfi")
-          ? "ignore"
-          : bookLocation.count,
-        percentage: bookLocation.percentage,
-        cfi: bookLocation.cfi,
-        page: bookLocation.page,
-      })
-    );
-    try {
-      rendition.highlightSearchNode(bookLocation.keyword || keyword, jumpStyle);
-    } catch (highlightError) {
-      console.warn("高亮全书搜索命中词失败:", highlightError);
+    if (bestCandidate) {
+      scrollDomTargetIntoView(bestCandidate);
+      highlightJumpTarget(bestCandidate, keyword, jumpStyle);
+      return true;
     }
-    return true;
+    return false;
   } catch (error) {
     console.warn("跳转到全书搜索关键词位置失败:", error);
+    const fallback = collectDomJumpCandidates(keyword, target.snippetText)[0];
+    if (fallback) {
+      scrollDomTargetIntoView(fallback);
+      highlightJumpTarget(fallback, keyword, jumpStyle);
+      return true;
+    }
     return false;
   }
 };

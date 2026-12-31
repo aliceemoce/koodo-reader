@@ -644,7 +644,7 @@ const KeywordSearchDialog = ({
           keywords: activeResult?.keywords || [target.keyword],
         });
         if (!ok) {
-          toast.error("没有在当前书籍正文中定位到该关键词");
+          toast.error("定位关键词位置失败，请重试");
         }
         return;
       }
@@ -703,7 +703,7 @@ const KeywordSearchDialog = ({
       keywords,
     });
     if (!ok) {
-      toast.error("没有在当前书籍正文中定位到该关键词");
+      toast.error("定位关键词位置失败，请重试");
     }
     return ok;
   };

@@ -3,6 +3,7 @@ import { isElectron } from "react-device-detect";
 import Book from "../../models/Book";
 import { isReadingAidMode } from "../common";
 import { getIframeDoc } from "./docUtil";
+import { rewriteScrollTurnArgs } from "./scrollTurn";
 
 // 「覆盖」翻页动画：翻页前把整个窗口的画面截图铺在最上层，翻页后截图滑走，露出新页面
 // 覆盖动画由应用层单独驱动，时长与 kookit 内置动画（PAGE_TURN_DURATION）不同
@@ -59,50 +60,75 @@ const isInstantScrollTurnEnabled = (readerMode: string) =>
   readerMode === "scroll" &&
   (ConfigService.getReaderConfig("animation") || "none") === "none";
 
-const forceInstantScrollArgs = (args: any[]): any[] => {
-  const optionsIndex =
-    args.length === 1 && typeof args[0] === "object" && args[0] !== null
-      ? 0
-      : args.length > 1 && typeof args[1] === "object" && args[1] !== null
-        ? 1
-        : -1;
-  if (optionsIndex < 0) return args;
-  const options = args[optionsIndex];
-  if (options.behavior !== "smooth") return args;
-  const nextArgs = args.slice();
-  nextArgs[optionsIndex] = { ...options, behavior: "auto" };
-  return nextArgs;
+const SCROLL_TURN_FALLBACK_FONT_SIZE = 18;
+const SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO = 1.25;
+
+// 正文实际渲染行高（px）：kookit 的阅读样式把 fontSize/lineHeight 写在
+// iframe body 上；未显式设置 line-height（normal）时与引擎估算口径一致，
+// 按 fontSize × 1.25 计算
+const getScrollTurnLineHeight = (book: Book | undefined): number => {
+  const fallback =
+    SCROLL_TURN_FALLBACK_FONT_SIZE * SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO;
+  if (!book) return fallback;
+  try {
+    const doc = getIframeDoc(book).find((item) => item?.body);
+    const body = doc?.body;
+    if (!body) return fallback;
+    const style = (doc?.defaultView || window).getComputedStyle(body);
+    const fontSize = parseFloat(style.fontSize);
+    const lineHeight = parseFloat(style.lineHeight);
+    if (Number.isFinite(lineHeight) && lineHeight > 0) return lineHeight;
+    if (Number.isFinite(fontSize) && fontSize > 0) {
+      return fontSize * SCROLL_TURN_FALLBACK_LINE_HEIGHT_RATIO;
+    }
+  } catch {
+    // iframe 尚未就绪时使用默认估值
+  }
+  return fallback;
 };
 
-const runWithInstantScroll = async <T>(
+// 滚动模式翻页：改写引擎 next()/prev() 的滚动参数——整页翻页距离收短
+// （引擎 50px 回看基础上再多留两行），动画为「无」时保持瞬时滚动
+const runWithScrollTurn = async <T>(
   rendition: any,
+  book: Book | undefined,
+  readerMode: string,
   run: () => T | Promise<T>
 ): Promise<T> => {
   const element = rendition?.element;
   if (
+    readerMode !== "scroll" ||
     !element ||
     typeof element.scrollBy !== "function" ||
     typeof element.scrollTo !== "function"
   ) {
     return await run();
   }
+  const instant = isInstantScrollTurnEnabled(readerMode);
+  const rewriteArgs = (args: any[]) =>
+    rewriteScrollTurnArgs(args, {
+      pageHeight: element.clientHeight,
+      lineHeight: getScrollTurnLineHeight(book),
+      instant,
+      adjustDistance: true,
+    });
   const originalScrollBy = element.scrollBy;
   const originalScrollTo = element.scrollTo;
-  const instantScrollBy = function (this: any, ...args: any[]) {
-    return originalScrollBy.apply(this, forceInstantScrollArgs(args));
+  const turnScrollBy = function (this: any, ...args: any[]) {
+    return originalScrollBy.apply(this, rewriteArgs(args));
   };
-  const instantScrollTo = function (this: any, ...args: any[]) {
-    return originalScrollTo.apply(this, forceInstantScrollArgs(args));
+  const turnScrollTo = function (this: any, ...args: any[]) {
+    return originalScrollTo.apply(this, rewriteArgs(args));
   };
-  element.scrollBy = instantScrollBy;
-  element.scrollTo = instantScrollTo;
+  element.scrollBy = turnScrollBy;
+  element.scrollTo = turnScrollTo;
   try {
     return await run();
   } finally {
-    if (element.scrollBy === instantScrollBy) {
+    if (element.scrollBy === turnScrollBy) {
       element.scrollBy = originalScrollBy;
     }
-    if (element.scrollTo === instantScrollTo) {
+    if (element.scrollTo === turnScrollTo) {
       element.scrollTo = originalScrollTo;
     }
   }
@@ -311,8 +337,8 @@ const performOverlayTurn = async (
   if (!ctrl.active) {
     return original.apply(ctrl.rendition, args);
   }
-  if (isInstantScrollTurnEnabled(ctrl.readerMode)) {
-    return runWithInstantScroll(ctrl.rendition, () =>
+  if (ctrl.readerMode === "scroll") {
+    return runWithScrollTurn(ctrl.rendition, ctrl.book, ctrl.readerMode, () =>
       original.apply(ctrl.rendition, args)
     );
   }

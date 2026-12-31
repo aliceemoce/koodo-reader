@@ -4,6 +4,7 @@ import {
   KeywordSearchResultPayload,
   SavedKeywordSearch,
 } from "./types";
+import { normalizeKeywordSet } from "./identity";
 
 const MAX_SAVED_SEARCHES = 500;
 
@@ -68,6 +69,14 @@ const keywordIdentity = (keyword: string): string =>
 const getPayloadKeyword = (payload: KeywordSearchResultPayload): string => {
   const first = (payload.keywords || [])[0];
   return String(first || payload.query || "").trim();
+};
+
+const getCombinationIdentityKey = (
+  keywords: string[],
+  matchMode: KeywordSearchResultPayload["matchMode"]
+): string => {
+  const normalized = normalizeKeywordSet(keywords);
+  return `combo:${matchMode}:${normalized.join("|")}`;
 };
 
 /**
@@ -165,6 +174,32 @@ export const listSavedKeywordSearches = async (): Promise<
       removedIds.add(item.id);
       continue;
     }
+    if (item.kind === "combination" && rawKeywords.length > 1) {
+      const identityKey =
+        item.identityKey ||
+        getCombinationIdentityKey(rawKeywords, item.matchMode);
+      if (kept.has(identityKey)) {
+        removedIds.add(item.id);
+        continue;
+      }
+      const normalizedRecord: SavedKeywordSearch = {
+        ...item,
+        query: rawKeywords.join(" "),
+        keywords: rawKeywords,
+        identityKeywords: normalizeKeywordSet(rawKeywords),
+        kind: "combination",
+        identityKey,
+      };
+      const needsRewrite =
+        item.query !== normalizedRecord.query ||
+        item.identityKey !== identityKey ||
+        item.kind !== "combination" ||
+        item.identityKeywords?.join("|") !==
+          normalizedRecord.identityKeywords?.join("|");
+      if (needsRewrite) changed.set(item.id, normalizedRecord);
+      kept.set(identityKey, normalizedRecord);
+      continue;
+    }
     if (rawKeywords.length > 1) {
       removedIds.add(item.id);
       if (!(item.results || []).length) continue;
@@ -182,6 +217,8 @@ export const listSavedKeywordSearches = async (): Promise<
           query: keyword,
           keywords: [keyword],
           identityKeywords: [identity],
+          kind: "keyword",
+          identityKey: identity,
         };
         kept.set(identity, splitRecord);
         changed.set(id, splitRecord);
@@ -204,13 +241,17 @@ export const listSavedKeywordSearches = async (): Promise<
       query: keyword,
       keywords: [keyword],
       identityKeywords: [identity],
+      kind: "keyword",
+      identityKey: identity,
     };
     const needsRewrite =
       item.query !== keyword ||
       (item.keywords || []).length !== 1 ||
       item.keywords?.[0] !== keyword ||
       item.identityKeywords?.length !== 1 ||
-      item.identityKeywords?.[0] !== identity;
+      item.identityKeywords?.[0] !== identity ||
+      item.kind !== "keyword" ||
+      item.identityKey !== identity;
     if (needsRewrite) changed.set(item.id, normalizedRecord);
     kept.set(identity, normalizedRecord);
   }
@@ -272,10 +313,12 @@ export const saveKeywordSearchMany = async (
   try {
     const existing = await listSavedKeywordSearches();
     existingByKey = new Map(
-      existing.map((item) => [
-        keywordIdentity(item.keywords?.[0] || item.query),
-        item,
-      ])
+      existing
+        .filter((item) => item.kind !== "combination")
+        .map((item) => [
+          keywordIdentity(item.keywords?.[0] || item.query),
+          item,
+        ])
     );
   } catch (error) {
     console.warn("查找已有搜索记录失败:", error);
@@ -314,6 +357,8 @@ export const saveKeywordSearchMany = async (
       query: keyword,
       keywords: [keyword],
       identityKeywords: [identity],
+      kind: "keyword",
+      identityKey: identity,
     };
     await savedStore.setItem(record.id, record);
     existingByKey.set(identity, record);
@@ -333,6 +378,76 @@ export const saveKeywordSearchMany = async (
     console.warn("清理旧搜索记录失败:", error);
   }
   return saved;
+};
+
+export const saveCombinedKeywordSearch = async (
+  payload: KeywordSearchResultPayload,
+  meta: SaveKeywordSearchMeta = {}
+): Promise<SavedKeywordSearch | null> => {
+  const keywords = Array.from(
+    new Set(
+      (payload.keywords || [])
+        .map((keyword) => String(keyword || "").trim())
+        .filter(Boolean)
+    )
+  );
+  if (keywords.length <= 1) return null;
+  const hasAnyProgress =
+    (payload.results || []).length > 0 ||
+    (payload.stats?.scannedBooks || 0) > 0;
+  if (!hasAnyProgress) return null;
+  const matchMode = payload.matchMode;
+  const identityKey = getCombinationIdentityKey(keywords, matchMode);
+  const now = Date.now();
+  let existing: SavedKeywordSearch | null = null;
+  try {
+    const all = await listSavedKeywordSearches();
+    existing =
+      all.find(
+        (item) =>
+          item.kind === "combination" && item.identityKey === identityKey
+      ) || null;
+  } catch (error) {
+    console.warn("查找已有组合搜索记录失败:", error);
+  }
+  if (
+    existing &&
+    (existing.results || []).length > 0 &&
+    (payload.results || []).length === 0 &&
+    !meta.completed
+  ) {
+    return null;
+  }
+  const id =
+    existing?.id || `kws-${now}-${Math.random().toString(36).slice(2, 8)}`;
+  const record: SavedKeywordSearch = {
+    ...payload,
+    id,
+    query: keywords.join(" "),
+    keywords,
+    matchMode,
+    createdAt: existing?.createdAt ?? meta.createdAt ?? now,
+    updatedAt: meta.updatedAt ?? now,
+    completed: meta.completed ?? true,
+    cancelled: meta.cancelled ?? false,
+    identityKeywords: normalizeKeywordSet(keywords),
+    kind: "combination",
+    identityKey,
+  };
+  await savedStore.setItem(record.id, record);
+  try {
+    const keys = await savedStore.keys();
+    if (keys.length > MAX_SAVED_SEARCHES) {
+      const all = await listSavedKeywordSearches();
+      const overflow = all.slice(MAX_SAVED_SEARCHES);
+      await Promise.all(
+        overflow.map((item) => savedStore.removeItem(item.id))
+      );
+    }
+  } catch (error) {
+    console.warn("清理旧搜索记录失败:", error);
+  }
+  return record;
 };
 
 export const saveKeywordSearch = async (

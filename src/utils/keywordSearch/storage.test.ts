@@ -31,6 +31,7 @@ vi.mock("localforage", () => ({
 
 import {
   listSavedKeywordSearches,
+  saveCombinedKeywordSearch,
   saveKeywordSearch,
   saveKeywordSearchMany,
 } from "./storage";
@@ -232,5 +233,81 @@ describe("saved keyword search per-keyword records", () => {
     expect(list).toHaveLength(1);
     expect(list[0].keywords).toEqual(["齁"]);
     expect(list[0].stats.totalHits).toBe(9);
+  });
+
+  it("keeps a saved multi-keyword combination alongside per-keyword records", async () => {
+    const combined = makePayload(["齁", "玉足"], [
+      makeHit("b1", { 齁: 2, 玉足: 3 }, [
+        { keyword: "齁", text: "齁 text" },
+        { keyword: "玉足", text: "玉足 text" },
+      ]),
+    ]);
+    const combo = await saveCombinedKeywordSearch(combined, {
+      updatedAt: 150,
+      completed: true,
+    });
+    expect(combo?.kind).toBe("combination");
+    expect(combo?.keywords).toEqual(["齁", "玉足"]);
+    await saveKeywordSearchMany(
+      [makePayload(["齁"], [makeHit("b1", { 齁: 2 })]), makePayload(["玉足"], [makeHit("b1", { 玉足: 3 })])],
+      { updatedAt: 100, completed: true }
+    );
+    const list = await listSavedKeywordSearches();
+    expect(list).toHaveLength(3);
+    const savedCombo = list.find((item) => item.kind === "combination")!;
+    expect(savedCombo.matchMode).toBe("all");
+    expect(savedCombo.stats.matchedBooks).toBe(1);
+    expect(savedCombo.stats.totalHits).toBe(5);
+    expect(savedCombo.results[0].matchedKeywords.sort()).toEqual(["玉足", "齁"].sort());
+    expect(list.filter((item) => item.kind === "keyword")).toHaveLength(2);
+  });
+
+  it("reuses the same combination record and separates all/any modes", async () => {
+    const allPayload = makePayload(["齁", "玉足"], [makeHit("b1", { 齁: 2, 玉足: 3 })]);
+    const first = await saveCombinedKeywordSearch(allPayload, {
+      updatedAt: 100,
+      completed: true,
+    });
+    const again = await saveCombinedKeywordSearch(allPayload, {
+      updatedAt: 200,
+      completed: true,
+    });
+    expect(again?.id).toBe(first?.id);
+    const anyPayload = { ...allPayload, matchMode: "any" as const };
+    await saveCombinedKeywordSearch(anyPayload, {
+      updatedAt: 300,
+      completed: true,
+    });
+    const list = await listSavedKeywordSearches();
+    const combos = list.filter((item) => item.kind === "combination");
+    expect(combos).toHaveLength(2);
+    expect(combos.map((item) => item.matchMode).sort()).toEqual(["all", "any"]);
+    expect(combos.find((item) => item.matchMode === "all")?.id).toBe(first?.id);
+  });
+
+  it("does not clear a saved combination with an empty partial snapshot", async () => {
+    const payload = makePayload(["齁", "玉足"], [makeHit("b1", { 齁: 2, 玉足: 3 })]);
+    const saved = await saveCombinedKeywordSearch(payload, {
+      updatedAt: 100,
+      completed: true,
+    });
+    const empty = await saveCombinedKeywordSearch(
+      {
+        ...payload,
+        results: [],
+        stats: {
+          ...payload.stats,
+          scannedBooks: 1,
+          matchedBooks: 0,
+          totalHits: 0,
+        },
+      },
+      { updatedAt: 200, completed: false }
+    );
+    expect(empty).toBeNull();
+    const list = await listSavedKeywordSearches();
+    const combo = list.find((item) => item.id === saved?.id)!;
+    expect(combo.stats.totalHits).toBe(5);
+    expect(combo.results).toHaveLength(1);
   });
 });

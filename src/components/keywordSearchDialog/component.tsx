@@ -26,6 +26,7 @@ import {
 import {
   deleteSavedKeywordSearch,
   listSavedKeywordSearches,
+  saveCombinedKeywordSearch,
   saveKeywordSearchMany,
   saveKeywordSearchSession,
 } from "../../utils/keywordSearch/storage";
@@ -351,18 +352,27 @@ const KeywordSearchDialog = ({
       latestSnapshot = payload;
       const task = saveQueue.then(async () => {
         try {
+          const savedAt = Date.now();
+          const saveMeta = {
+            updatedAt: savedAt,
+            completed: meta.completed,
+            cancelled: meta.cancelled,
+          };
+          const combinedRecord =
+            payload.keywords.length > 1
+              ? await saveCombinedKeywordSearch(payload, saveMeta)
+              : null;
           const records = await saveKeywordSearchMany(
             keywordPayloads && keywordPayloads.length
               ? keywordPayloads
               : [payload],
-            {
-              updatedAt: Date.now(),
-              completed: meta.completed,
-              cancelled: meta.cancelled,
-            }
+            saveMeta
           );
-          setSavedSearches((prev) => mergeSavedRecords(prev, records));
-          return records.length > 0;
+          const merged = combinedRecord
+            ? [combinedRecord, ...records]
+            : records;
+          setSavedSearches((prev) => mergeSavedRecords(prev, merged));
+          return merged.length > 0;
         } catch (error) {
           console.error("自动保存搜索进度失败:", error);
           if (!saveErrorNotified) {
@@ -503,7 +513,11 @@ const KeywordSearchDialog = ({
     if (!activeResult || saving) return;
     setSaving(true);
     try {
-      await saveKeywordSearchMany([activeResult]);
+      const saveMeta = { updatedAt: Date.now(), completed: true };
+      if (activeResult.keywords.length > 1) {
+        await saveCombinedKeywordSearch(activeResult, saveMeta);
+      }
+      await saveKeywordSearchMany([activeResult], saveMeta);
       await refreshSavedSearches();
       setAutoSaved(true);
       toast.success("搜索结果已保存");

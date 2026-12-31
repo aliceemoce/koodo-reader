@@ -67,6 +67,8 @@ export interface SavedKeywordSearch extends KeywordSearchResultPayload {
   completed?: boolean;
   cancelled?: boolean;
   identityKeywords?: string[];
+  kind?: "keyword" | "combination";
+  identityKey?: string;
 }
 
 export interface KeywordSearchProgress {

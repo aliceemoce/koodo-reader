@@ -333,13 +333,26 @@ const KeywordSearchDialog = ({
         stats: result.stats,
       };
       setActiveResult(payload);
+      setSaving(true);
+      let autoSaved = false;
+      try {
+        await saveKeywordSearch(payload);
+        await refreshSavedSearches();
+        autoSaved = true;
+      } catch (saveError) {
+        console.error("自动保存搜索结果失败:", saveError);
+        toast.error("自动保存搜索结果失败");
+      } finally {
+        setSaving(false);
+      }
+      const savedSuffix = autoSaved ? "，已自动保存" : "";
       if (result.cancelled) {
         toast(
-          `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本`
+          `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本${savedSuffix}`
         );
       } else {
         toast.success(
-          `搜索完成：命中 ${result.stats.matchedBooks} 本，共 ${result.stats.totalHits} 次`
+          `搜索完成：命中 ${result.stats.matchedBooks} 本，共 ${result.stats.totalHits} 次${savedSuffix}`
         );
       }
     } catch (error) {
@@ -386,21 +399,6 @@ const KeywordSearchDialog = ({
       toast.error(error instanceof Error ? error.message : "AI 总结失败");
     } finally {
       setAiSummaryLoading(false);
-    }
-  };
-
-  const handleSaveResult = async () => {
-    if (!activeResult || saving) return;
-    setSaving(true);
-    try {
-      await saveKeywordSearch(activeResult);
-      await refreshSavedSearches();
-      toast.success("搜索结果已保存");
-    } catch (error) {
-      console.error("保存搜索结果失败:", error);
-      toast.error("保存搜索结果失败");
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -974,14 +972,9 @@ const KeywordSearchDialog = ({
                       >
                         {aiSummaryLoading ? "AI 总结中…" : "✦ AI 总结结果"}
                       </button>
-                      <button
-                        type="button"
-                        className="keyword-search-btn small primary"
-                        onClick={() => void handleSaveResult()}
-                        disabled={saving}
-                      >
-                        {saving ? "保存中…" : "保存搜索结果"}
-                      </button>
+                      <span className="keyword-search-auto-saved">
+                        {saving ? "正在自动保存…" : "已自动保存"}
+                      </span>
                     </div>
                   </div>
 

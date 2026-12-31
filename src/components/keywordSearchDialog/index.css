@@ -628,6 +628,19 @@
   gap: 8px;
 }
 
+.keyword-search-auto-saved {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #15803d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  white-space: nowrap;
+}
+
 .keyword-search-more-btn {
   align-self: flex-start;
   border: 1px solid #bfdbfe;

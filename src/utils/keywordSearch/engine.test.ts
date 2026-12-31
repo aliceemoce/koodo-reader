@@ -106,6 +106,14 @@ describe("unified corpus engine", () => {
       matchMode: "all",
     });
     expect(allMode.results.map((item) => item.bookKey)).toEqual(["b1"]);
+    // 保存结果按关键词本身归属：即使组合搜索是全部命中，每个关键词仍拿到
+    // 自己独立命中的全部书籍，而不是只保留同时命中的那本。
+    const ho = allMode.keywordResults.find((item) => item.keywords[0] === "齁")!;
+    const jade = allMode.keywordResults.find((item) => item.keywords[0] === "玉足")!;
+    expect(ho.results.map((item) => item.bookKey)).toEqual(["b1", "b2"]);
+    expect(ho.stats.totalHits).toBe(35);
+    expect(jade.results.map((item) => item.bookKey)).toEqual(["b1"]);
+    expect(jade.stats.totalHits).toBe(1);
   });
 
   it("skips unsupported formats without reading them and counts them", async () => {

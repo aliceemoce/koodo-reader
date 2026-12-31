@@ -7,6 +7,7 @@ import {
 } from "./types";
 import { sortKeywordBookHits } from "./matcher";
 import {
+  buildCorpusKeywordSnapshots,
   buildCorpusSnapshot,
   createCorpusSearchAccumulator,
   ensureUnifiedCorpus,
@@ -21,12 +22,16 @@ export interface RunKeywordSearchOptions {
   matchMode: KeywordMatchMode;
   forceReindex?: boolean;
   onProgress?: (progress: KeywordSearchProgress) => void;
-  onPartial?: (payload: KeywordSearchResultPayload) => void;
+  onPartial?: (
+    payload: KeywordSearchResultPayload,
+    keywordPayloads?: KeywordSearchResultPayload[]
+  ) => void;
   shouldCancel?: () => boolean;
 }
 
 export interface RunKeywordSearchResult extends KeywordSearchResultPayload {
   cancelled: boolean;
+  keywordResults: KeywordSearchResultPayload[];
 }
 
 const yieldToMain = async () => {
@@ -87,6 +92,7 @@ export const runKeywordSearch = async (
       results: [],
       stats,
       cancelled: false,
+      keywordResults: [],
     };
   }
 
@@ -149,6 +155,33 @@ export const runKeywordSearch = async (
     },
   });
 
+  const buildKeywordPayloads = (
+    snapshotScannedBooks: number
+  ): KeywordSearchResultPayload[] => {
+    const snapshots = buildCorpusKeywordSnapshots(
+      accumulator,
+      activeGenerations,
+      bookMap
+    );
+    return snapshots.map((snapshot) => {
+      const sortedResults = sortKeywordBookHits(snapshot.results);
+      return {
+        query: snapshot.keyword,
+        keywords: [snapshot.keyword],
+        matchMode,
+        results: sortedResults,
+        stats: {
+          totalBooks: total,
+          scannedBooks: snapshotScannedBooks,
+          matchedBooks: sortedResults.length,
+          totalHits: snapshot.totalHits,
+          skippedBooks,
+          skippedFormats: { ...skippedFormats },
+        },
+      };
+    });
+  };
+
   const emitPartial = (force = false) => {
     if (!onPartial) return;
     const now = Date.now();
@@ -166,7 +199,8 @@ export const runKeywordSearch = async (
           sortKeywordBookHits(snapshot.results),
           snapshot.totalHits,
           snapshotBooksEstimate
-        )
+        ),
+        buildKeywordPayloads(snapshotBooksEstimate)
       );
     } catch (error) {
       console.warn("保存关键词搜索进度失败:", error);
@@ -191,6 +225,7 @@ export const runKeywordSearch = async (
       results: [],
       stats,
       cancelled: true,
+      keywordResults: buildKeywordPayloads(snapshotBooksEstimate),
     };
   }
 
@@ -259,5 +294,6 @@ export const runKeywordSearch = async (
   return {
     ...payload,
     cancelled,
+    keywordResults: buildKeywordPayloads(finalScannedBooks),
   };
 };

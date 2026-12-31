@@ -25,11 +25,9 @@ import {
 } from "../../utils/keywordSearch/extract";
 import {
   deleteSavedKeywordSearch,
-  findRelatedSavedSearch,
   listSavedKeywordSearches,
-  saveKeywordSearch,
+  saveKeywordSearchMany,
   saveKeywordSearchSession,
-  savedSearchMatchesKeywords,
 } from "../../utils/keywordSearch/storage";
 import { clearUnifiedCorpus } from "../../utils/keywordSearch/corpus";
 import {
@@ -80,6 +78,18 @@ const formatTime = (timestamp: number) => {
   } catch {
     return new Date(timestamp).toLocaleString();
   }
+};
+
+const mergeSavedRecords = (
+  prev: SavedKeywordSearch[],
+  records: SavedKeywordSearch[]
+): SavedKeywordSearch[] => {
+  const ids = new Set(records.map((item) => item.id));
+  const merged = [...records, ...prev.filter((item) => !ids.has(item.id))];
+  return merged.sort(
+    (a, b) =>
+      (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
+  );
 };
 
 export interface KeywordSearchDialogProps {
@@ -315,43 +325,11 @@ const KeywordSearchDialog = ({
     const previousResult = useKeywordSearchStore.getState().activeResult;
     if (previousResult && !autoSaved) {
       try {
-        const record = await saveKeywordSearch(previousResult);
-        setSavedSearches((prev) => [
-          record,
-          ...prev.filter((item) => item.id !== record.id),
-        ]);
+        const records = await saveKeywordSearchMany([previousResult]);
+        setSavedSearches((prev) => mergeSavedRecords(prev, records));
       } catch (error) {
         console.error("保留上一次搜索结果失败:", error);
       }
-    }
-    let recordId = `kws-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}`;
-    let createdAt = Date.now();
-    try {
-      const existingSaved = await listSavedKeywordSearches();
-      const related = findRelatedSavedSearch(keywords, existingSaved);
-      if (related) {
-        recordId = related.id;
-        createdAt = related.createdAt;
-      }
-      const duplicateIds = existingSaved
-        .filter(
-          (item) =>
-            item.id !== recordId &&
-            savedSearchMatchesKeywords(item, keywords)
-        )
-        .map((item) => item.id);
-      if (duplicateIds.length) {
-        await Promise.all(
-          duplicateIds.map((id) => deleteSavedKeywordSearch(id))
-        );
-        setSavedSearches((prev) =>
-          prev.filter((item) => !duplicateIds.includes(item.id))
-        );
-      }
-    } catch (error) {
-      console.warn("归并相关搜索记录失败:", error);
     }
 
     resetForNewSearch();
@@ -367,23 +345,24 @@ const KeywordSearchDialog = ({
 
     const upsertRecord = (
       payload: KeywordSearchResultPayload,
-      meta: { completed: boolean; cancelled: boolean }
+      meta: { completed: boolean; cancelled: boolean },
+      keywordPayloads?: KeywordSearchResultPayload[]
     ): Promise<boolean> => {
       latestSnapshot = payload;
       const task = saveQueue.then(async () => {
         try {
-          const record = await saveKeywordSearch(payload, {
-            id: recordId,
-            createdAt,
-            updatedAt: Date.now(),
-            completed: meta.completed,
-            cancelled: meta.cancelled,
-          });
-          setSavedSearches((prev) => {
-            const rest = prev.filter((item) => item.id !== record.id);
-            return [record, ...rest];
-          });
-          return true;
+          const records = await saveKeywordSearchMany(
+            keywordPayloads && keywordPayloads.length
+              ? keywordPayloads
+              : [payload],
+            {
+              updatedAt: Date.now(),
+              completed: meta.completed,
+              cancelled: meta.cancelled,
+            }
+          );
+          setSavedSearches((prev) => mergeSavedRecords(prev, records));
+          return records.length > 0;
         } catch (error) {
           console.error("自动保存搜索进度失败:", error);
           if (!saveErrorNotified) {
@@ -428,11 +407,15 @@ const KeywordSearchDialog = ({
         keywords,
         matchMode,
         onProgress: (item) => setProgress(item),
-        onPartial: (snapshot) => {
-          void upsertRecord(snapshot, {
-            completed: false,
-            cancelled: false,
-          });
+        onPartial: (snapshot, snapshotKeywordPayloads) => {
+          void upsertRecord(
+            snapshot,
+            {
+              completed: false,
+              cancelled: false,
+            },
+            snapshotKeywordPayloads
+          );
         },
         shouldCancel: () => cancelRef.current,
       });
@@ -443,10 +426,14 @@ const KeywordSearchDialog = ({
         results: result.results,
         stats: result.stats,
       };
-      const finalSaved = await upsertRecord(payload, {
-        completed: !result.cancelled,
-        cancelled: result.cancelled,
-      });
+      const finalSaved = await upsertRecord(
+        payload,
+        {
+          completed: !result.cancelled,
+          cancelled: result.cancelled,
+        },
+        result.keywordResults
+      );
       setActiveResult(payload);
       setAutoSaved(finalSaved);
       const savedSuffix = finalSaved ? "，已自动保存" : "";
@@ -516,7 +503,7 @@ const KeywordSearchDialog = ({
     if (!activeResult || saving) return;
     setSaving(true);
     try {
-      await saveKeywordSearch(activeResult);
+      await saveKeywordSearchMany([activeResult]);
       await refreshSavedSearches();
       setAutoSaved(true);
       toast.success("搜索结果已保存");
@@ -975,9 +962,11 @@ const KeywordSearchDialog = ({
                             {keyword}
                           </span>
                         ))}
-                        <span className="keyword-search-mode-tag">
-                          {item.matchMode === "all" ? "全部命中" : "任意命中"}
-                        </span>
+                        {item.keywords.length > 1 && (
+                          <span className="keyword-search-mode-tag">
+                            {item.matchMode === "all" ? "全部命中" : "任意命中"}
+                          </span>
+                        )}
                       </div>
                       <div className="keyword-search-saved-meta">
                         {formatTime(item.updatedAt ?? item.createdAt)} · 命中 {item.stats.matchedBooks} 本 ·

@@ -669,6 +669,76 @@ export const buildCorpusSnapshot = (
   };
 };
 
+export interface CorpusKeywordSnapshot {
+  keyword: string;
+  results: KeywordBookHit[];
+  totalHits: number;
+  matchedBooks: number;
+}
+
+/**
+ * 按单个关键词本身分别汇总结果：每个关键词都独立对应“所有包含这个词的书”，
+ * 不受这次查询的其它关键词或组合方式影响。这样保存结果可以真正按关键词本身
+ * 归属，而不是把一次多关键词查询当成一条保存结果。
+ */
+export const buildCorpusKeywordSnapshots = (
+  accumulator: CorpusSearchAccumulator,
+  activeGenerations: Map<string, string>,
+  bookMap: Map<string, KeywordSearchBook>,
+  options: { maxSnippets?: number } = {}
+): CorpusKeywordSnapshot[] => {
+  const maxSnippets = options.maxSnippets ?? 20;
+  const snapshots = new Map<string, CorpusKeywordSnapshot>();
+  const keywordOrder = accumulator.keywords;
+  keywordOrder.forEach((keyword) => {
+    snapshots.set(keyword, {
+      keyword,
+      results: [],
+      totalHits: 0,
+      matchedBooks: 0,
+    });
+  });
+
+  for (const [bookKey, bookAcc] of accumulator.books.entries()) {
+    if (!activeGenerations.has(bookKey)) continue;
+    const book = bookMap.get(bookKey);
+    if (!book) continue;
+    const format = (book.format || "未知").toUpperCase();
+    for (const keyword of keywordOrder) {
+      const count = bookAcc.keywordHits[keyword] || 0;
+      if (!count) continue;
+      const snapshot = snapshots.get(keyword);
+      if (!snapshot) continue;
+      const samples = (bookAcc.samples.get(keyword) || [])
+        .slice()
+        .sort((a, b) => a.order - b.order)
+        .slice(0, maxSnippets);
+      const snippets: KeywordSnippet[] = samples.map((candidate) => ({
+        chapter: candidate.chapter,
+        text: candidate.text,
+        keyword: candidate.keyword,
+      }));
+      const hit: KeywordBookHit = {
+        bookKey,
+        bookName: book.name || "未命名书籍",
+        author: book.author || "",
+        format,
+        totalHits: count,
+        keywordHits: { [keyword]: count },
+        matchedKeywords: [keyword],
+        snippets,
+      };
+      snapshot.results.push(hit);
+      snapshot.totalHits += count;
+      snapshot.matchedBooks += 1;
+    }
+  }
+
+  return keywordOrder
+    .map((keyword) => snapshots.get(keyword))
+    .filter((item): item is CorpusKeywordSnapshot => Boolean(item));
+};
+
 export const searchUnifiedCorpusShards = (
   shards: CorpusShardText[],
   activeGenerations: Map<string, string>,

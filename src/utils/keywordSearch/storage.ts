@@ -1,17 +1,11 @@
 import localforage from "localforage";
 import {
+  KeywordBookHit,
   KeywordSearchResultPayload,
   SavedKeywordSearch,
 } from "./types";
-import {
-  areKeywordQueriesRelated,
-  findRelatedSavedSearch,
-  getSavedSearchKeywords,
-  mergeKeywordSets,
-  savedSearchMatchesKeywords,
-} from "./identity";
 
-const MAX_SAVED_SEARCHES = 50;
+const MAX_SAVED_SEARCHES = 500;
 
 // 已保存结果使用独立数据库，避免与当前会话共用同一 IndexedDB 数据库时
 // 第二个对象存储无法创建，导致保存与读取失败。
@@ -68,6 +62,75 @@ export {
   savedSearchMatchesKeywords,
 } from "./identity";
 
+const keywordIdentity = (keyword: string): string =>
+  String(keyword || "").trim().toLocaleLowerCase();
+
+const getPayloadKeyword = (payload: KeywordSearchResultPayload): string => {
+  const first = (payload.keywords || [])[0];
+  return String(first || payload.query || "").trim();
+};
+
+/**
+ * 把一次多关键词查询的结果拆成每个关键词自己的结果。
+ * 引擎会直接提供每个关键词独立扫描出的完整结果；这里主要用于旧记录迁移
+ * 或没有独立关键词快照时的兜底。
+ */
+export const splitPayloadByKeyword = (
+  payload: KeywordSearchResultPayload
+): KeywordSearchResultPayload[] => {
+  const keywords = Array.from(
+    new Set(
+      (payload.keywords || [])
+        .map((item) => String(item || "").trim())
+        .filter(Boolean)
+    )
+  );
+  if (keywords.length <= 1) {
+    const keyword = keywords[0] || String(payload.query || "").trim();
+    return [
+      {
+        ...payload,
+        query: keyword,
+        keywords: keyword ? [keyword] : [],
+      },
+    ];
+  }
+  return keywords.map((keyword) => {
+    const results: KeywordBookHit[] = [];
+    let totalHits = 0;
+    for (const hit of payload.results || []) {
+      const count = hit.keywordHits?.[keyword] || 0;
+      if (!count) continue;
+      const snippets = (hit.snippets || [])
+        .filter((snippet) => snippet.keyword === keyword)
+        .slice(0, 20);
+      results.push({
+        ...hit,
+        totalHits: count,
+        keywordHits: { [keyword]: count },
+        matchedKeywords: [keyword],
+        snippets,
+      });
+      totalHits += count;
+    }
+    return {
+      query: keyword,
+      keywords: [keyword],
+      matchMode: payload.matchMode,
+      results,
+      stats: {
+        ...payload.stats,
+        matchedBooks: results.length,
+        totalHits,
+      },
+    };
+  });
+};
+
+/**
+ * 已保存结果按“关键词本身”归属：一条保存记录只对应一个关键词。
+ * 旧版本中一条记录里塞了多个关键词的，会在读取时拆成每个关键词各自的记录。
+ */
 export const listSavedKeywordSearches = async (): Promise<
   SavedKeywordSearch[]
 > => {
@@ -82,40 +145,66 @@ export const listSavedKeywordSearches = async (): Promise<
         (b.updatedAt ?? b.createdAt ?? 0) -
         (a.updatedAt ?? a.createdAt ?? 0)
     );
-  const kept: SavedKeywordSearch[] = [];
+  const kept = new Map<string, SavedKeywordSearch>();
   const removedIds = new Set<string>();
   const changed = new Map<string, SavedKeywordSearch>();
+
   for (const item of sorted) {
-    const itemKeywords = getSavedSearchKeywords(item);
-    const matchedKept = kept.filter((existing) =>
-      areKeywordQueriesRelated(getSavedSearchKeywords(existing), itemKeywords)
-    );
-    if (!matchedKept.length) {
-      const normalizedItem: SavedKeywordSearch = {
-        ...item,
-        identityKeywords: itemKeywords,
-      };
-      kept.push(normalizedItem);
-      changed.set(item.id, normalizedItem);
+    const rawKeywords = (item.keywords || [])
+      .map((keyword) => String(keyword || "").trim())
+      .filter(Boolean);
+    if (!rawKeywords.length) {
+      removedIds.add(item.id);
       continue;
     }
-    const representative = matchedKept[0];
-    const mergedKeywords = mergeKeywordSets(
-      getSavedSearchKeywords(representative),
-      itemKeywords,
-      ...matchedKept.slice(1).map(getSavedSearchKeywords)
-    );
-    if (matchedKept.length > 1) {
-      for (const extra of matchedKept.slice(1)) {
-        const index = kept.indexOf(extra);
-        if (index >= 0) kept.splice(index, 1);
-        removedIds.add(extra.id);
-      }
+    if (rawKeywords.length > 1) {
+      removedIds.add(item.id);
+      const payloads = splitPayloadByKeyword(item);
+      payloads.forEach((payload, index) => {
+        const keyword = payload.keywords[0];
+        const identity = keywordIdentity(keyword);
+        if (!keyword || !identity || kept.has(identity)) return;
+        const id = `${item.id}-kw-${index}`;
+        const splitRecord: SavedKeywordSearch = {
+          ...item,
+          ...payload,
+          id,
+          query: keyword,
+          keywords: [keyword],
+          identityKeywords: [identity],
+        };
+        kept.set(identity, splitRecord);
+        changed.set(id, splitRecord);
+      });
+      continue;
     }
-    removedIds.add(item.id);
-    representative.identityKeywords = mergedKeywords;
-    changed.set(representative.id, representative);
+    const keyword = rawKeywords[0];
+    const identity = keywordIdentity(keyword);
+    if (!identity) {
+      removedIds.add(item.id);
+      continue;
+    }
+    if (kept.has(identity)) {
+      // 同一个关键词的重复旧记录：保留更新时间最新的那条
+      removedIds.add(item.id);
+      continue;
+    }
+    const normalizedRecord: SavedKeywordSearch = {
+      ...item,
+      query: keyword,
+      keywords: [keyword],
+      identityKeywords: [identity],
+    };
+    const needsRewrite =
+      item.query !== keyword ||
+      (item.keywords || []).length !== 1 ||
+      item.keywords?.[0] !== keyword ||
+      item.identityKeywords?.length !== 1 ||
+      item.identityKeywords?.[0] !== identity;
+    if (needsRewrite) changed.set(item.id, normalizedRecord);
+    kept.set(identity, normalizedRecord);
   }
+
   try {
     await Promise.all(
       Array.from(removedIds).map((id) => savedStore.removeItem(id))
@@ -126,9 +215,12 @@ export const listSavedKeywordSearches = async (): Promise<
         .map((item) => savedStore.setItem(item.id, item))
     );
   } catch (error) {
-    console.warn("归并重叠搜索记录失败:", error);
+    console.warn("迁移保存的关键词结果失败:", error);
   }
-  return kept;
+  return Array.from(kept.values()).sort(
+    (a, b) =>
+      (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)
+  );
 };
 
 export interface SaveKeywordSearchMeta {
@@ -139,62 +231,70 @@ export interface SaveKeywordSearchMeta {
   cancelled?: boolean;
 }
 
-export const saveKeywordSearch = async (
-  payload: KeywordSearchResultPayload,
+export const saveKeywordSearchMany = async (
+  payloads: KeywordSearchResultPayload[],
   meta: SaveKeywordSearchMeta = {}
-): Promise<SavedKeywordSearch> => {
+): Promise<SavedKeywordSearch[]> => {
+  const expanded = payloads.flatMap((payload) =>
+    (payload.keywords || []).length > 1
+      ? splitPayloadByKeyword(payload)
+      : [payload]
+  );
+  const byIdentity = new Map<string, KeywordSearchResultPayload>();
+  expanded.forEach((payload) => {
+    const keyword = getPayloadKeyword(payload);
+    const identity = keywordIdentity(keyword);
+    if (!keyword || !identity) return;
+    byIdentity.set(identity, {
+      ...payload,
+      query: keyword,
+      keywords: [keyword],
+    });
+  });
+  if (!byIdentity.size) return [];
+
   const now = Date.now();
-  let targetId = meta.id;
-  let targetCreatedAt = meta.createdAt;
-  let targetKeywords = mergeKeywordSets(payload.keywords || []);
-  if (!targetId) {
-    try {
-      const existing = await listSavedKeywordSearches();
-      const related = findRelatedSavedSearch(payload.keywords || [], existing);
-      if (related) {
-        targetId = related.id;
-        targetCreatedAt = related.createdAt;
-        const matched = existing.filter((item) =>
-          savedSearchMatchesKeywords(item, payload.keywords || [])
-        );
-        targetKeywords = mergeKeywordSets(
-          targetKeywords,
-          ...matched.map(getSavedSearchKeywords)
-        );
-        const others = matched.filter((item) => item.id !== related.id);
-        await Promise.all(
-          others.map((item) => savedStore.removeItem(item.id))
-        );
-      }
-    } catch (error) {
-      console.warn("查找可归并的搜索记录失败:", error);
-    }
+  let existingByKey = new Map<string, SavedKeywordSearch>();
+  try {
+    const existing = await listSavedKeywordSearches();
+    existingByKey = new Map(
+      existing.map((item) => [
+        keywordIdentity(item.keywords?.[0] || item.query),
+        item,
+      ])
+    );
+  } catch (error) {
+    console.warn("查找已有搜索记录失败:", error);
   }
-  if (targetId) {
-    try {
-      const existing = await savedStore.getItem<SavedKeywordSearch>(targetId);
-      if (existing) {
-        targetKeywords = mergeKeywordSets(
-          targetKeywords,
-          getSavedSearchKeywords(existing)
-        );
-      }
-    } catch (error) {
-      console.warn("读取已有搜索记录失败:", error);
-    }
+
+  const singleEntry = byIdentity.size === 1;
+  const saved: SavedKeywordSearch[] = [];
+  for (const [identity, payload] of byIdentity.entries()) {
+    const existing = existingByKey.get(identity);
+    const keyword = payload.keywords[0];
+    const id =
+      existing?.id ||
+      (singleEntry && meta.id
+        ? meta.id
+        : `kws-${now}-${Math.random().toString(36).slice(2, 8)}`);
+    const record: SavedKeywordSearch = {
+      ...payload,
+      id,
+      createdAt:
+        existing?.createdAt ??
+        (singleEntry ? meta.createdAt : undefined) ??
+        now,
+      updatedAt: meta.updatedAt ?? now,
+      completed: meta.completed ?? true,
+      cancelled: meta.cancelled ?? false,
+      query: keyword,
+      keywords: [keyword],
+      identityKeywords: [identity],
+    };
+    await savedStore.setItem(record.id, record);
+    existingByKey.set(identity, record);
+    saved.push(record);
   }
-  const record: SavedKeywordSearch = {
-    ...payload,
-    id:
-      targetId ||
-      `kws-${now}-${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: targetCreatedAt ?? now,
-    updatedAt: meta.updatedAt ?? now,
-    completed: meta.completed ?? true,
-    cancelled: meta.cancelled ?? false,
-    identityKeywords: targetKeywords,
-  };
-  await savedStore.setItem(record.id, record);
 
   try {
     const keys = await savedStore.keys();
@@ -208,7 +308,18 @@ export const saveKeywordSearch = async (
   } catch (error) {
     console.warn("清理旧搜索记录失败:", error);
   }
-  return record;
+  return saved;
+};
+
+export const saveKeywordSearch = async (
+  payload: KeywordSearchResultPayload,
+  meta: SaveKeywordSearchMeta = {}
+): Promise<SavedKeywordSearch> => {
+  const records = await saveKeywordSearchMany([payload], meta);
+  if (!records.length) {
+    throw new Error("无法保存没有关键词的搜索结果");
+  }
+  return records[0];
 };
 
 export const deleteSavedKeywordSearch = async (

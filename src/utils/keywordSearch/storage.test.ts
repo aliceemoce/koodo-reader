@@ -30,139 +30,150 @@ vi.mock("localforage", () => ({
 }));
 
 import {
-  areKeywordQueriesRelated,
   listSavedKeywordSearches,
   saveKeywordSearch,
+  saveKeywordSearchMany,
 } from "./storage";
-import { KeywordSearchResultPayload } from "./types";
+import { KeywordBookHit, KeywordSearchResultPayload } from "./types";
 
-const makePayload = (keywords: string[]): KeywordSearchResultPayload => ({
+const makeHit = (
+  bookKey: string,
+  keywordHits: Record<string, number>,
+  snippets: { keyword: string; text: string }[] = []
+): KeywordBookHit => ({
+  bookKey,
+  bookName: `书-${bookKey}`,
+  author: "",
+  format: "TXT",
+  totalHits: Object.values(keywordHits).reduce((sum, count) => sum + count, 0),
+  keywordHits,
+  matchedKeywords: Object.keys(keywordHits).filter((key) => keywordHits[key] > 0),
+  snippets: snippets.map((snippet, index) => ({
+    chapter: `第${index + 1}章`,
+    text: snippet.text,
+    keyword: snippet.keyword,
+  })),
+});
+
+const makePayload = (
+  keywords: string[],
+  results: KeywordBookHit[] = []
+): KeywordSearchResultPayload => ({
   query: keywords.join(" "),
   keywords,
-  matchMode: "any",
-  results: [],
+  matchMode: "all",
+  results,
   stats: {
-    totalBooks: 1,
-    scannedBooks: 1,
-    matchedBooks: 0,
-    totalHits: 0,
+    totalBooks: 3,
+    scannedBooks: 3,
+    matchedBooks: results.length,
+    totalHits: results.reduce((sum, hit) => sum + hit.totalHits, 0),
     skippedBooks: 0,
     skippedFormats: {},
   },
 });
 
-describe("saved keyword search identity merging", () => {
+describe("saved keyword search per-keyword records", () => {
   beforeEach(() => {
     mocks.stores.forEach((store) => store.clear());
   });
 
-  it("does not keep separate saved records for A and A+B", async () => {
-    const single = await saveKeywordSearch(makePayload(["齁"]), {
+  it("saves multi-keyword search as one record per keyword itself", async () => {
+    const records = await saveKeywordSearchMany([
+      makePayload(["齁", "玉足"], [
+        makeHit("b1", { 齁: 2, 玉足: 3 }),
+        makeHit("b2", { 齁: 1, 玉足: 0 }),
+      ]),
+    ]);
+    expect(records).toHaveLength(2);
+    const list = await listSavedKeywordSearches();
+    expect(list.map((item) => item.keywords[0]).sort()).toEqual(["玉足", "齁"].sort());
+    const triple = list.find((item) => item.keywords[0] === "玉足")!;
+    expect(triple.stats.matchedBooks).toBe(1);
+    expect(triple.stats.totalHits).toBe(3);
+    expect(triple.results[0].keywordHits).toEqual({ 玉足: 3 });
+    const ho = list.find((item) => item.keywords[0] === "齁")!;
+    expect(ho.stats.matchedBooks).toBe(2);
+    expect(ho.stats.totalHits).toBe(3);
+  });
+
+  it("reuses the existing record for the same keyword instead of creating query records", async () => {
+    const first = await saveKeywordSearch(makePayload(["齁"]), {
       id: "record-a",
       createdAt: 100,
       updatedAt: 100,
       completed: true,
     });
-    expect(single.id).toBe("record-a");
-    const extended = await saveKeywordSearch(makePayload(["齁", "玉足"]), {
-      completed: true,
-    });
-    expect(extended.id).toBe("record-a");
+    expect(first.id).toBe("record-a");
+    const records = await saveKeywordSearchMany([
+      makePayload(["齁", "玉足"], [makeHit("b1", { 齁: 4, 玉足: 2 })]),
+    ], { updatedAt: 200, completed: true });
+    expect(records).toHaveLength(2);
     const list = await listSavedKeywordSearches();
-    expect(list).toHaveLength(1);
-    expect(list[0].keywords).toEqual(["齁", "玉足"]);
+    expect(list).toHaveLength(2);
+    const ho = list.find((item) => item.keywords[0] === "齁")!;
+    expect(ho.id).toBe("record-a");
+    expect(ho.createdAt).toBe(100);
+    expect(ho.stats.totalHits).toBe(4);
+    expect(list.find((item) => item.keywords[0] === "玉足")?.stats.totalHits).toBe(2);
   });
 
-  it("merges a later single keyword search into the existing multi-keyword record", async () => {
-    const multi = await saveKeywordSearch(makePayload(["齁", "玉足"]), {
-      id: "record-multi",
+  it("splits legacy multi-keyword records into per-keyword records on listing", async () => {
+    const savedStore = mocks.stores.get(
+      "koodo-reader-keyword-search-saved/saved_results"
+    )!;
+    savedStore.set("legacy-multi", {
+      ...makePayload(["齁", "玉足"], [
+        makeHit("b1", { 齁: 2, 玉足: 3 }, [
+          { keyword: "齁", text: "齁 text" },
+          { keyword: "玉足", text: "玉足 text" },
+        ]),
+      ]),
+      id: "legacy-multi",
       createdAt: 100,
       updatedAt: 100,
       completed: true,
+      identityKeywords: ["齁", "玉足"],
     });
-    expect(multi.id).toBe("record-multi");
-    const single = await saveKeywordSearch(makePayload(["齁"]), {
-      completed: true,
-    });
-    expect(single.id).toBe("record-multi");
     const list = await listSavedKeywordSearches();
-    expect(list).toHaveLength(1);
-    expect(list[0].keywords).toEqual(["齁"]);
-  });
-
-  it("merges overlapping keyword combinations and keeps historical keyword ownership", async () => {
-    const first = await saveKeywordSearch(makePayload(["齁", "玉足"]), {
-      id: "record-family",
-      createdAt: 100,
-      updatedAt: 100,
-      completed: true,
-    });
-    expect(first.id).toBe("record-family");
-    const overlap = await saveKeywordSearch(makePayload(["齁", "臀"]), {
-      updatedAt: 200,
-      completed: true,
-    });
-    expect(overlap.id).toBe("record-family");
-    // 换成只含旧关键词的查询，仍按关键词本身归到同一保存结果
-    const historical = await saveKeywordSearch(makePayload(["玉足"]), {
-      updatedAt: 300,
-      completed: true,
-    });
-    expect(historical.id).toBe("record-family");
-    const list = await listSavedKeywordSearches();
-    expect(list).toHaveLength(1);
-    expect(list[0].keywords).toEqual(["玉足"]);
-    expect(new Set(list[0].identityKeywords)).toEqual(
-      new Set(["齁", "玉足", "臀"])
+    expect(list).toHaveLength(2);
+    expect(Array.from(savedStore.keys()).sort()).toEqual(
+      ["legacy-multi-kw-0", "legacy-multi-kw-1"].sort()
     );
+    const ho = list.find((item) => item.keywords[0] === "齁")!;
+    expect(ho.stats.totalHits).toBe(2);
+    expect(ho.results[0].snippets.map((snippet) => snippet.text)).toEqual([
+      "齁 text",
+    ]);
+    const jade = list.find((item) => item.keywords[0] === "玉足")!;
+    expect(jade.stats.totalHits).toBe(3);
+    expect(jade.results[0].snippets.map((snippet) => snippet.text)).toEqual([
+      "玉足 text",
+    ]);
   });
 
-  it("collapses existing duplicate related records when listing", async () => {
-    await saveKeywordSearch(makePayload(["齁"]), {
+  it("collapses duplicate records of the same keyword keeping the newest", async () => {
+    const savedStore = mocks.stores.get(
+      "koodo-reader-keyword-search-saved/saved_results"
+    )!;
+    savedStore.set("old-a", {
+      ...makePayload(["齁"]),
       id: "old-a",
       createdAt: 100,
       updatedAt: 100,
       completed: true,
     });
-    // 绕过自动归并直接写入一条相关记录，模拟升级前已经保存的重复项
-    const savedStore = mocks.stores.get("koodo-reader-keyword-search-saved/saved_results")!;
-    savedStore.set("new-ab", {
-      ...makePayload(["齁", "玉足"]),
-      id: "new-ab",
+    savedStore.set("new-a", {
+      ...makePayload(["齁"], [makeHit("b1", { 齁: 9 })]),
+      id: "new-a",
       createdAt: 200,
       updatedAt: 200,
       completed: true,
     });
     const list = await listSavedKeywordSearches();
     expect(list).toHaveLength(1);
-    expect(list[0].id).toBe("new-ab");
-    expect(areKeywordQueriesRelated(["齁"], ["齁", "玉足"])).toBe(true);
-    expect(list[0].identityKeywords).toEqual(["玉足", "齁"]);
-  });
-
-  it("merges a chain of overlapping records into one keyword family", async () => {
-    const savedStore = mocks.stores.get(
-      "koodo-reader-keyword-search-saved/saved_results"
-    )!;
-    for (const [id, keywords, updatedAt] of [
-      ["r1", ["齁"], 100],
-      ["r2", ["臀", "啊啊"], 200],
-      ["r3", ["齁", "臀"], 300],
-    ] as [string, string[], number][]) {
-      savedStore.set(id, {
-        ...makePayload(keywords),
-        id,
-        createdAt: updatedAt,
-        updatedAt,
-        completed: true,
-      });
-    }
-    const list = await listSavedKeywordSearches();
-    expect(list).toHaveLength(1);
-    expect(list[0].id).toBe("r3");
-    expect(new Set(list[0].identityKeywords)).toEqual(
-      new Set(["齁", "臀", "啊啊"])
-    );
-    expect(Array.from(savedStore.keys())).toEqual(["r3"]);
+    expect(list[0].id).toBe("new-a");
+    expect(list[0].stats.totalHits).toBe(9);
+    expect(Array.from(savedStore.keys())).toEqual(["new-a"]);
   });
 });

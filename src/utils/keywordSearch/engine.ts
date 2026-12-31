@@ -28,8 +28,20 @@ export interface RunKeywordSearchResult extends KeywordSearchResultPayload {
   cancelled: boolean;
 }
 
-const yieldToMain = () =>
-  new Promise<void>((resolve) => setTimeout(resolve, 0));
+const yieldToMain = async () => {
+  const scheduler = (globalThis as any).scheduler;
+  if (scheduler && typeof scheduler.yield === "function") {
+    try {
+      await scheduler.yield();
+      return;
+    } catch (error) {
+      // 回退到定时器让出主线程
+    }
+  }
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+};
+
+const YIELD_BUDGET_MS = 24;
 
 export const runKeywordSearch = async (
   options: RunKeywordSearchOptions
@@ -44,6 +56,7 @@ export const runKeywordSearch = async (
   let totalHits = 0;
   let cancelled = false;
   let lastPartialAt = 0;
+  let lastYieldAt = Date.now();
 
   const buildPayload = (): KeywordSearchResultPayload => ({
     query: keywords.join(" "),
@@ -88,11 +101,41 @@ export const runKeywordSearch = async (
     });
   };
 
+  const maybeYield = async () => {
+    const now = Date.now();
+    if (now - lastYieldAt < YIELD_BUDGET_MS) return;
+    lastYieldAt = now;
+    await yieldToMain();
+  };
+
+  // 只预取下一本，最多同时保留两本书的正文索引，避免大书造成内存峰值。
+  type IndexedBook = Awaited<ReturnType<typeof getIndexedBookChapters>>;
+  const prefetched = new Map<number, Promise<IndexedBook>>();
+  const prefetch = (index: number) => {
+    if (
+      index < 0 ||
+      index >= books.length ||
+      prefetched.has(index) ||
+      !keywords.length
+    ) {
+      return;
+    }
+    const candidate = books[index];
+    if (isUnsupportedKeywordSearchBook(candidate)) return;
+    const promise = getIndexedBookChapters(candidate, {
+      forceReindex: options.forceReindex,
+    });
+    void promise.catch(() => {});
+    prefetched.set(index, promise);
+  };
+  prefetch(0);
+
   for (let index = 0; index < books.length; index += 1) {
     if (shouldCancel?.()) {
       cancelled = true;
       break;
     }
+    prefetch(index + 1);
     const book = books[index];
     const format = (book.format || "未知").toUpperCase();
     emit("extracting", index, book.name || "未命名书籍");
@@ -102,14 +145,18 @@ export const runKeywordSearch = async (
       skippedFormats[format] = (skippedFormats[format] || 0) + 1;
       emit("extracting", index + 1, book.name || "未命名书籍");
       emitPartial();
-      await yieldToMain();
+      await maybeYield();
       continue;
     }
 
     try {
-      const { chapters } = await getIndexedBookChapters(book, {
-        forceReindex: options.forceReindex,
-      });
+      const pending = prefetched.get(index);
+      prefetched.delete(index);
+      const { chapters } = pending
+        ? await pending
+        : await getIndexedBookChapters(book, {
+            forceReindex: options.forceReindex,
+          });
       if (shouldCancel?.()) {
         cancelled = true;
         break;
@@ -119,7 +166,7 @@ export const runKeywordSearch = async (
         skippedFormats[format] = (skippedFormats[format] || 0) + 1;
         emit("extracting", index + 1, book.name || "未命名书籍");
         emitPartial();
-        await yieldToMain();
+        await maybeYield();
         continue;
       }
       scannedBooks += 1;
@@ -150,8 +197,9 @@ export const runKeywordSearch = async (
 
     emit("extracting", index + 1, book.name || "未命名书籍");
     emitPartial();
-    await yieldToMain();
+    await maybeYield();
   }
+  prefetched.clear();
 
   const results = sortKeywordBookHits(hits);
   const stats = {

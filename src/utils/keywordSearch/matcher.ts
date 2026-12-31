@@ -64,6 +64,9 @@ export const countOccurrences = (text: string, keyword: string): number => {
   return collectMatches(text.toLocaleLowerCase(), keyword, 0).count;
 };
 
+const CASED_LETTER_PATTERN =
+  /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]/;
+
 const collectMatches = (
   lowerHaystack: string,
   keyword: string,
@@ -72,38 +75,55 @@ const collectMatches = (
   const needle = keyword.toLocaleLowerCase();
   const sample: MatchPosition[] = [];
   if (!lowerHaystack || !needle) return { count: 0, sample };
-  const positions: number[] = [];
+  const haystackLength = lowerHaystack.length;
+  const needleLength = needle.length;
+  let count = 0;
+  let firstPositions: MatchPosition[] | null = sampleLimit > 0 ? [] : null;
   let from = 0;
-  while (from <= lowerHaystack.length - needle.length) {
+  while (from <= haystackLength - needleLength) {
     const index = lowerHaystack.indexOf(needle, from);
     if (index === -1) break;
-    positions.push(index);
-    from = index + needle.length;
+    count += 1;
+    if (firstPositions) {
+      firstPositions.push({ index, length: needleLength });
+      if (firstPositions.length > sampleLimit) {
+        firstPositions = null;
+      }
+    }
+    from = index + needleLength;
   }
-  const count = positions.length;
   if (sampleLimit <= 0 || count === 0) return { count, sample };
   if (count <= sampleLimit) {
-    return {
-      count,
-      sample: positions.map((index) => ({ index, length: needle.length })),
-    };
+    return { count, sample: firstPositions || [] };
   }
+  // 常见词可能命中成千上万次，只按目标序号回扫取样，避免保存全部位置。
+  const targetOrdinals: number[] = [];
   if (sampleLimit === 1) {
-    return {
-      count,
-      sample: [{ index: positions[0], length: needle.length }],
-    };
+    targetOrdinals.push(0);
+  } else {
+    const step = (count - 1) / (sampleLimit - 1);
+    for (let i = 0; i < sampleLimit; i += 1) {
+      const positionIndex = Math.min(count - 1, Math.round(i * step));
+      if (targetOrdinals[targetOrdinals.length - 1] !== positionIndex) {
+        targetOrdinals.push(positionIndex);
+      }
+    }
   }
-  const step = (count - 1) / (sampleLimit - 1);
-  const picked = new Set<number>();
-  for (let i = 0; i < sampleLimit; i += 1) {
-    const positionIndex = Math.min(count - 1, Math.round(i * step));
-    if (picked.has(positionIndex)) continue;
-    picked.add(positionIndex);
-    sample.push({
-      index: positions[positionIndex],
-      length: needle.length,
-    });
+  let ordinal = 0;
+  let targetIndex = 0;
+  from = 0;
+  while (
+    targetIndex < targetOrdinals.length &&
+    from <= haystackLength - needleLength
+  ) {
+    const index = lowerHaystack.indexOf(needle, from);
+    if (index === -1) break;
+    if (ordinal === targetOrdinals[targetIndex]) {
+      sample.push({ index, length: needleLength });
+      targetIndex += 1;
+    }
+    ordinal += 1;
+    from = index + needleLength;
   }
   return { count, sample };
 };
@@ -123,15 +143,21 @@ export const matchChaptersAgainstKeywords = (
   let totalHits = 0;
   const candidates: SnippetCandidate[] = [];
   let candidateOrder = 0;
+  const needsCaseFold = keywords.some((keyword) =>
+    CASED_LETTER_PATTERN.test(keyword)
+  );
 
   chapters.forEach((chapter, chapterIndex) => {
     const normalized = normalizeSearchText(chapter.text);
     if (!normalized) return;
-    const lowerNormalized = normalized.toLocaleLowerCase();
+    // 纯中文等无大小写的关键词不需要把整章重新转小写。
+    const lowerNormalized = needsCaseFold
+      ? normalized.toLocaleLowerCase()
+      : normalized;
     const snippetSource =
-      lowerNormalized.length === normalized.length
-        ? normalized
-        : lowerNormalized;
+      needsCaseFold && lowerNormalized.length !== normalized.length
+        ? lowerNormalized
+        : normalized;
     const chapterLabel = chapter.label || "正文";
     const sampledByKeyword: Array<{
       keyword: string;

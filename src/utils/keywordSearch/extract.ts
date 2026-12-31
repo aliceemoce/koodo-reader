@@ -23,6 +23,10 @@ interface StoredBookIndex {
   indexedAt: number;
 }
 
+const utf8Decoder = new TextDecoder();
+const utf8Encoder = new TextEncoder();
+const ZIP_CHAPTER_CONCURRENCY = 8;
+
 const decodeStoredChapters = (
   record: StoredBookIndex
 ): BookChapterText[] | null => {
@@ -33,7 +37,7 @@ const decodeStoredChapters = (
         ? record.compressedChapters
         : new Uint8Array(record.compressedChapters as any);
     const encoded = unzlibSync(compressed);
-    const parsed = JSON.parse(new TextDecoder().decode(encoded));
+    const parsed = JSON.parse(utf8Decoder.decode(encoded));
     return Array.isArray(parsed) ? parsed : null;
   } catch (error) {
     return null;
@@ -43,8 +47,41 @@ const decodeStoredChapters = (
 const encodeChaptersForStorage = (
   chapters: BookChapterText[]
 ): Uint8Array => {
-  const encoded = new TextEncoder().encode(JSON.stringify(chapters));
+  const encoded = utf8Encoder.encode(JSON.stringify(chapters));
   return zlibSync(encoded, { level: 1 });
+};
+
+const readZipChapters = async (
+  zip: JSZip,
+  chapterPaths: string[],
+  getLabel: (index: number, html: string) => string
+): Promise<BookChapterText[]> => {
+  const chapters: BookChapterText[] = [];
+  for (
+    let start = 0;
+    start < chapterPaths.length;
+    start += ZIP_CHAPTER_CONCURRENCY
+  ) {
+    const batch = chapterPaths.slice(start, start + ZIP_CHAPTER_CONCURRENCY);
+    const parsed = await Promise.all(
+      batch.map(async (path, offset) => {
+        const file = zip.file(path);
+        if (!file) return null;
+        const html = await file.async("string");
+        const text = htmlToPlainText(html);
+        if (!text) return null;
+        const index = start + offset;
+        return {
+          label: getLabel(index, html),
+          text,
+        };
+      })
+    );
+    parsed.forEach((item) => {
+      if (item) chapters.push(item);
+    });
+  }
+  return chapters;
 };
 
 export const getBookIndexSignature = (book: KeywordSearchBook): string =>
@@ -169,18 +206,11 @@ export const extractChaptersFromZip = async (
     console.warn("解析缓存目录失败:", error);
   }
 
-  const chapters: BookChapterText[] = [];
-  for (let i = 0; i < chapterPaths.length; i += 1) {
-    const file = zip.file(chapterPaths[i]);
-    if (!file) continue;
-    const html = await file.async("string");
-    const text = htmlToPlainText(html);
-    if (!text) continue;
-    chapters.push({
-      label: labels[i] || `第 ${i + 1} 节`,
-      text,
-    });
-  }
+  const chapters = await readZipChapters(
+    zip,
+    chapterPaths,
+    (i) => labels[i] || `第 ${i + 1} 节`
+  );
   return chapters;
 };
 
@@ -301,20 +331,15 @@ export const extractChaptersFromEpub = async (
       });
   }
 
-  const chapters: BookChapterText[] = [];
-  for (let i = 0; i < orderedPaths.length; i += 1) {
-    const file = findZipFile(orderedPaths[i]);
-    if (!file) continue;
-    const html = await file.async("string");
-    const text = htmlToPlainText(html);
-    if (!text) continue;
+  const resolvedPaths = orderedPaths.map((path) => {
+    const exact = entries[path];
+    if (exact && !exact.dir) return path;
+    return lowerPathMap[path.toLowerCase()] || path;
+  });
+  return await readZipChapters(zip, resolvedPaths, (i, html) => {
     const fallbackLabel = `第 ${i + 1} 节`;
-    chapters.push({
-      label: getEpubChapterLabel(html, fallbackLabel),
-      text,
-    });
-  }
-  return chapters;
+    return getEpubChapterLabel(html, fallbackLabel);
+  });
 };
 
 const extractPdfChapters = async (

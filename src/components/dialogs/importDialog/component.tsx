@@ -87,15 +87,6 @@ const ImportDialog = () => {
       handleSettingMode("sync");
       return;
     }
-    if (
-      driveList.find((item) => item.value === event.target.value)?.isPro &&
-      !isAuthed
-    ) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     if (event.target.value === "add") {
       toast(
         t("Please add data source in the setting-Sync and backup first")
@@ -421,15 +412,6 @@ const ImportDialog = () => {
                   key={item.value}
                   className={`cloud-drive-item `}
                   onClick={() => {
-                    if (item.isPro && !isAuthed) {
-                      toast(
-                        t("Please upgrade to Pro to use this feature")
-                      );
-                      handleSetting(true);
-                      handleSettingMode("account");
-                      return;
-                    }
-
                     if (!dataSourceList.includes(item.value)) {
                       handleSetting(true);
                       handleSettingMode("sync");
@@ -476,7 +458,7 @@ const ImportDialog = () => {
                   }}
                 >
                   <span className="cloud-drive-label">
-                    {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                    {t(item.label)}
                   </span>
                   <span className="icon-dropdown import-dialog-more-file"></span>
                 </div>

@@ -208,17 +208,17 @@ class BackgroundUtil {
     return `official-background-${index}`;
   }
 
-  static getFeaturedThumbnailUrl(index: number, isAuthed: boolean): string {
+  static getFeaturedThumbnailUrl(index: number, _isAuthed?: boolean): string {
     const base =
-      getServerRegion() === "china" && isAuthed
+      getServerRegion() === "china"
         ? "https://storage.koodoreader.cn"
         : "https://storage.koodoreader.com";
     return `${base}/backgrounds/desktop-thumbnail/official-background-${index}.png`;
   }
 
-  static getFeaturedOriginalUrl(index: number, isAuthed: boolean): string {
+  static getFeaturedOriginalUrl(index: number, _isAuthed?: boolean): string {
     const base =
-      getServerRegion() === "china" && isAuthed
+      getServerRegion() === "china"
         ? "https://storage.koodoreader.cn"
         : "https://storage.koodoreader.com";
     return `${base}/backgrounds/desktop/official-background-${index}.png`;

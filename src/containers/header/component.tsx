@@ -6,13 +6,11 @@ import SearchBox from "../../components/searchBox";
 import ImportLocal from "../../components/importLocal";
 import {
   ConfigService,
-  KookitConfig,
   KOReaderUtil,
   CollectionUtil,
 } from "../../assets/lib/kookit-extra-browser.min";
 import UpdateInfo from "../../components/dialogs/updateDialog";
 import { generateSnapshot } from "../../utils/file/backup";
-import chatWidget from "../../assets/images/chat-widget.png";
 import { isElectron } from "react-device-detect";
 import {
   getCloudConfig,
@@ -20,7 +18,6 @@ import {
   upgradeStorage,
 } from "../../utils/file/common";
 import toast from "react-hot-toast";
-import { Trans } from "react-i18next";
 import { SyncHelper } from "../../assets/lib/kookit-extra-browser.min";
 import ConfigUtil from "../../utils/file/configUtil";
 import DatabaseService from "../../utils/storage/databaseService";
@@ -30,25 +27,14 @@ import {
   checkBrokenDatabase,
   checkMissingBook,
   confirmBrowserStorageWarningAsync,
-  generateSyncRecord,
   getBookPartialMd5,
-  getServerRegion,
   getTaskStats,
-  getWebsiteLang,
-  getWebsiteUrl,
-  openInBrowser,
   scanFolderForNewBooks,
   showTaskProgress,
-  vexComfirmAsync,
   AUTO_IMPORT_FOLDERS_KEY,
 } from "../../utils/common";
 import { driveList } from "../../constants/driveList";
-import SupportDialog from "../../components/dialogs/supportDialog";
 import { LocalFileManager } from "../../utils/file/localFile";
-import packageJson from "../../../package.json";
-import { getTempToken, updateUserConfig } from "../../utils/request/user";
-import i18n from "../../i18n";
-import { getNotification } from "../../utils/request/common";
 import TokenService from "../../utils/storage/tokenService";
 import { useAppStore } from "../../store/useAppStore";
 
@@ -57,9 +43,7 @@ export interface HeaderProps {
 }
 
 export interface HeaderState {
-  isHidePro: boolean;
   isSync: boolean;
-  notificationCount: number;
 }
 
 const collectionUtil = new CollectionUtil(ConfigService);
@@ -68,9 +52,6 @@ declare var window: any;
 const Header = (props: HeaderProps) => {
   const isCollapsed = useAppStore((s) => s.sidebar.isCollapsed);
   const currentBook = useAppStore((s) => s.book.currentBook);
-  const isAuthed = useAppStore((s) => s.manager.isAuthed);
-  const defaultSyncOption = useAppStore((s) => s.backupPage.defaultSyncOption);
-  const userInfo = useAppStore((s) => s.manager.userInfo);
   const isSortDisplay = useAppStore((s) => s.manager.isSortDisplay);
   const handleSortDisplay = useAppStore((s) => s.handleSortDisplay);
   const handleLocalFileDialog = useAppStore((s) => s.handleLocalFileDialog);
@@ -80,7 +61,6 @@ const Header = (props: HeaderProps) => {
   const handleFetchBooks = useAppStore((s) => s.handleFetchBooks);
   const handleFetchNotes = useAppStore((s) => s.handleFetchNotes);
   const handleFetchBookmarks = useAppStore((s) => s.handleFetchBookmarks);
-  const handleFetchAuthed = useAppStore((s) => s.handleFetchAuthed);
   const handleFetchDefaultSyncOption = useAppStore(
     (s) => s.handleFetchDefaultSyncOption
   );
@@ -88,7 +68,6 @@ const Header = (props: HeaderProps) => {
     (s) => s.handleFetchDataSourceList
   );
   const handleCloudSyncFunc = useAppStore((s) => s.handleCloudSyncFunc);
-  const handleFetchUserInfo = useAppStore((s) => s.handleFetchUserInfo);
   const handleReadingBook = useAppStore((s) => s.handleReadingBook);
   const handleCollectionDetailDialog = useAppStore(
     (s) => s.handleCollectionDetailDialog
@@ -99,9 +78,7 @@ const Header = (props: HeaderProps) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [state, setState] = useState<HeaderState>({
-    isHidePro: false,
     isSync: false,
-    notificationCount: 0,
   });
 
   const timerRef = useRef<any>(null);
@@ -112,13 +89,12 @@ const Header = (props: HeaderProps) => {
   const readingFinishedHandlerRef = useRef<((config?: any) => void) | null>(
     null
   );
-  const handleCloudSyncRef = useRef<
-    (userInfo?: any) => Promise<false | undefined>
-  >(async () => undefined);
+  const handleCloudSyncRef = useRef<() => Promise<false | undefined>>(
+    async () => undefined
+  );
   const handleFinishReadingRef = useRef<() => Promise<void>>(
     async () => undefined
   );
-  const prevIsAuthedRef = useRef<boolean>(isAuthed);
 
   const setPartialState = (partial: Partial<HeaderState>) => {
     setState((prevState) => ({ ...prevState, ...partial }));
@@ -158,8 +134,7 @@ const Header = (props: HeaderProps) => {
         return;
       }
       if (!isSyncRef.current && !isSyncingRef.current) {
-        const userInfo = await handleFetchUserInfo();
-        await handleCloudSyncRef.current(userInfo);
+        await handleCloudSyncRef.current();
       }
     }, intervalMs);
   };
@@ -232,9 +207,8 @@ const Header = (props: HeaderProps) => {
       !isSyncRef.current
     ) {
       ConfigService.setItem("isFinshReading", "yes");
-      let userInfo = await handleFetchUserInfo();
       setIsSync(true);
-      await handleCloudSync(userInfo);
+      await handleCloudSync();
       ConfigService.setItem("isFinshReading", "no");
     }
   };
@@ -285,34 +259,13 @@ const Header = (props: HeaderProps) => {
     }
   };
 
-  const beforeSync = async (userInfo: any) => {
+  const beforeSync = async () => {
     if (!ConfigService.getItem("defaultSyncOption")) {
       toast.error(
         t("Please add data source in the setting-Sync and backup first")
       );
       handleSetting(true);
       handleSettingMode("sync");
-      return false;
-    }
-    if (
-      ConfigService.getReaderConfig("isEnableKoodoSync") === "yes" &&
-      userInfo &&
-      userInfo.default_sync_option &&
-      userInfo.default_sync_option !== defaultSyncOption
-    ) {
-      toast.error(
-        t(
-          "The default sync options in the local and cloud are inconsistent, please set the local default sync option to "
-        ) +
-          t(
-            driveList.find(
-              (item) => item.value === userInfo.default_sync_option
-            )?.label || ""
-          ),
-        {
-          duration: 4000,
-        }
-      );
       return false;
     }
     let config = await getCloudConfig(
@@ -332,21 +285,19 @@ const Header = (props: HeaderProps) => {
       );
       return false;
     }
-    if (ConfigService.getReaderConfig("isEnableKoodoSync") !== "yes") {
-      if (ConfigService.getReaderConfig("hideSyncProgress") !== "yes") {
-        toast.loading(
-          t("Start syncing") +
-            " (" +
-            t(
-              driveList.find(
-                (item) =>
-                  item.value === ConfigService.getItem("defaultSyncOption")
-              )?.label || ""
-            ) +
-            ")",
-          { id: "syncing", position: "bottom-center" }
-        );
-      }
+    if (ConfigService.getReaderConfig("hideSyncProgress") !== "yes") {
+      toast.loading(
+        t("Start syncing") +
+          " (" +
+          t(
+            driveList.find(
+              (item) =>
+                item.value === ConfigService.getItem("defaultSyncOption")
+            )?.label || ""
+          ) +
+          ")",
+        { id: "syncing", position: "bottom-center" }
+      );
     }
 
     return true;
@@ -368,9 +319,7 @@ const Header = (props: HeaderProps) => {
     setIsSync(isSyncing);
   };
 
-  const handleCloudSync = async (
-    userInfo?: any
-  ): Promise<false | undefined> => {
+  const handleCloudSync = async (): Promise<false | undefined> => {
     if (isSyncingRef.current) {
       console.info("Sync already in progress, skipping...");
       return false;
@@ -385,9 +334,7 @@ const Header = (props: HeaderProps) => {
         return false;
       }
 
-      let res = await beforeSync(
-        userInfo ?? useAppStore.getState().manager.userInfo
-      );
+      let res = await beforeSync();
       if (!res) {
         clearInterval(timerRef.current);
         setIsSync(false);
@@ -447,60 +394,10 @@ const Header = (props: HeaderProps) => {
         }
       );
     }
-    if (ConfigService.getReaderConfig("isEnableKoodoSync") === "yes") {
-      ConfigUtil.updateSyncData();
-    }
     //when book is empty, need to refresh the book list
     setTimeout(async () => {
       if (useAppStore.getState().sidebar.mode === "home") {
         navigate("/manager/home");
-        if (
-          ConfigService.getReaderConfig("isFirstSync") !== "no" &&
-          ConfigService.getReaderConfig("isEnableKoodoSync") !== "yes"
-        ) {
-          ConfigService.setReaderConfig("isFirstSync", "no");
-          let config = await getCloudConfig(
-            ConfigService.getItem("defaultSyncOption") || ""
-          );
-          if (
-            config.url &&
-            (config.url.includes("192.168.") ||
-              config.url.includes("127.0.0.1") ||
-              config.url.includes("localhost"))
-          ) {
-            return;
-          }
-          if (
-            useAppStore.getState().manager.userInfo?.time_created &&
-            useAppStore.getState().manager.userInfo?.time_created < 1769875200
-          ) {
-            return;
-          }
-          let result = await vexComfirmAsync(
-            `<h3>${t("Enable Koodo Sync")}</h3><p>${
-              t("To enjoy a faster and seamless synchronization experience.") +
-              " " +
-              t(
-                "Your reading progress, notes, highlights, bookmarks, and other data will be stored and synced through our cloud service. Your books and covers will still be synced by your added data sources. All your data will be encrypted and stored securely in our cloud. You can disable this feature anytime in the settings."
-              )
-            }</p>`
-          );
-          if (result) {
-            ConfigService.setReaderConfig("isEnableKoodoSync", "yes");
-            let encryptedToken = await TokenService.getToken(
-              useAppStore.getState().backupPage.defaultSyncOption + "_token"
-            );
-            await updateUserConfig({
-              is_enable_koodo_sync: "yes",
-              default_sync_option:
-                useAppStore.getState().backupPage.defaultSyncOption,
-              default_sync_token: encryptedToken || "",
-            });
-            let userInfo = await handleFetchUserInfo();
-            toast.success(t("Setup successful"));
-            handleCloudSync(userInfo);
-          }
-        }
       }
     }, 1000);
   };
@@ -572,7 +469,6 @@ const Header = (props: HeaderProps) => {
           console.error("Failed to generate snapshot:", error);
         }
       }
-      handleFetchAuthed();
       handleFetchDefaultSyncOption();
       handleFetchDataSourceList();
       if (isElectron) {
@@ -593,10 +489,6 @@ const Header = (props: HeaderProps) => {
             ConfigService.getReaderConfig("storageLocation")
           );
         }
-        if (ConfigService.getReaderConfig("isHidePro") === "yes") {
-          setPartialState({ isHidePro: true });
-        }
-
         //Check for data update
         //upgrade data from old version
         let res1 = await upgradeStorage(handleFinishUpgrade);
@@ -674,8 +566,8 @@ const Header = (props: HeaderProps) => {
           await confirmBrowserStorageWarningAsync();
         }
       }
-      handleCloudSyncFunc(async (userInfo?: any) => {
-        await handleCloudSyncRef.current(userInfo);
+      handleCloudSyncFunc(async () => {
+        await handleCloudSyncRef.current();
       });
       visibilityHandler = async () => {
         if (
@@ -724,91 +616,22 @@ const Header = (props: HeaderProps) => {
   }, []);
 
   useEffect(() => {
-    const wasAuthed = prevIsAuthedRef.current;
-    prevIsAuthedRef.current = isAuthed;
-    if (!isAuthed || wasAuthed) {
-      return;
-    }
-    const handleAuthed = async () => {
-      if (ConfigService.getReaderConfig("isAllowNotification") === "yes") {
-        getNotification().then((res) => {
-          if (
-            res.data &&
-            res.data.result === "ok" &&
-            res.data.unread &&
-            res.data.unread > 0
-          ) {
-            setPartialState({ notificationCount: res.data.unread });
-            ConfigService.setReaderConfig("isAllowNotification", "no");
-          }
-        });
-      }
-      if (ConfigService.getReaderConfig("isProUpgraded") !== "yes") {
-        try {
-          ConfigService.setReaderConfig("isProUpgraded", "yes");
-          await generateSyncRecord();
-        } catch (error) {
-          console.error(error);
+    if (isElectron) {
+      setTimeout(() => {
+        if (
+          ConfigService.getReaderConfig("isDisableAutoSync") !== "yes" &&
+          ConfigService.getItem("defaultSyncOption") &&
+          !isSyncRef.current &&
+          !isSyncingRef.current
+        ) {
+          handleCloudSyncRef.current();
         }
-      }
-      let userInfo = await handleFetchUserInfo();
-      if (
-        ConfigService.getReaderConfig("isDisableAutoSync") !== "yes" &&
-        ConfigService.getItem("defaultSyncOption")
-      ) {
-        setIsSync(true);
-        await handleCloudSyncRef.current(userInfo);
-        await handleOpenLastReadBook();
-        await autoScanFoldersOnStart();
-      } else {
-        await autoScanFoldersOnStart();
-      }
-    };
-    handleAuthed();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAuthed]);
+      }, 1500);
+    }
+  }, []);
 
   return (
     <div className="header" style={isCollapsed ? { marginLeft: "40px" } : {}}>
-      {isAuthed && (
-        <div
-          className="header-chat-widget"
-          onClick={async () => {
-            setPartialState({ notificationCount: 0 });
-            let deviceUuid = await TokenService.getFingerprint();
-            let url =
-              getWebsiteUrl() +
-              getWebsiteLang() +
-              "/faq" +
-              "?referer=app&version=" +
-              packageJson.version +
-              `&client=${isElectron ? "desktop" : "web"}&device=` +
-              deviceUuid;
-            if (isElectron) {
-              window.electronAPI?.invoke("new-chat", {
-                url: url,
-              });
-            } else {
-              openInBrowser(url);
-            }
-          }}
-        >
-          <img
-            src={chatWidget}
-            alt="logo"
-            className="login-mobile-qr"
-            style={{
-              width: "100%",
-              height: "100%",
-            }}
-          />
-          {state.notificationCount > 0 && (
-            <div className="header-chat-widget-badge">
-              {state.notificationCount > 99 ? "99+" : state.notificationCount}
-            </div>
-          )}
-        </div>
-      )}
       <div
         className="header-search-container"
         style={isCollapsed ? { width: "369px" } : {}}
@@ -859,222 +682,48 @@ const Header = (props: HeaderProps) => {
             ></span>
           </span>
         </div>
-        {!isAuthed && window.location.hostname !== "web.koodoreader.cn" && (
-          <div
-            className="setting-icon-container"
-            onClick={() => {
+        <div
+          className="setting-icon-container"
+          onClick={async () => {
+            if (ConfigService.getReaderConfig("isEnableKoReaderSync") === "yes") {
+              setIsSync(true);
+              await handleKOReaderSync();
+              setIsSync(false);
+            }
+            if (!ConfigService.getItem("defaultSyncOption")) {
+              toast(
+                t("Please add data source in the setting-Sync and backup first")
+              );
               handleSetting(true);
-              handleSettingMode("account");
-              handleAbout(false);
-            }}
-            onMouseLeave={() => {
-              handleAbout(false);
-            }}
-            style={{ marginTop: "2px", fontWeight: "bold" }}
+              handleSettingMode("sync");
+              return;
+            }
+            setIsSync(true);
+            await handleCloudSync();
+          }}
+          style={{ marginTop: "2px" }}
+        >
+          <span
+            data-tooltip-id="my-tooltip"
+            data-tooltip-content={t("Sync")}
+            data-tooltip-place="left"
           >
             <span
-              data-tooltip-id="my-tooltip"
-              data-tooltip-content={t("Register / Login")}
-              data-tooltip-place="left"
-            >
-              <span
-                className="icon-account setting-icon"
-                style={{ fontSize: "25px" }}
-              ></span>
-            </span>
-          </div>
-        )}
-        {!isAuthed &&
-        window.location.hostname === "web.koodoreader.cn" ? null : (
-          <div
-            className="setting-icon-container"
-            onClick={async () => {
-              if (isAuthed) {
-                if (!ConfigService.getItem("defaultSyncOption")) {
-                  toast(
-                    t(
-                      "Please add data source in the setting-Sync and backup first"
-                    )
-                  );
-                  handleSetting(true);
-                  handleSettingMode("sync");
-                  return;
-                }
-                setIsSync(true);
-                let userInfo = await handleFetchUserInfo();
-                await handleCloudSync(userInfo);
-              } else {
-                if (
-                  ConfigService.getReaderConfig("isEnableKoReaderSync") !==
-                  "yes"
-                ) {
-                  toast(t("Please upgrade to Pro to use this feature"));
-                  handleSetting(true);
-                  handleSettingMode("account");
-                  setIsSync(false);
-                } else {
-                  setIsSync(true);
-                  await handleKOReaderSync();
-                  setIsSync(false);
-                }
+              className={
+                "icon-sync setting-icon" +
+                (state.isSync ? " icon-rotate" : "")
               }
-            }}
-            style={{ marginTop: "2px" }}
-          >
-            <span
-              data-tooltip-id="my-tooltip"
-              data-tooltip-content={t("Sync")}
-              data-tooltip-place="left"
-            >
-              <span
-                className={
-                  "icon-sync setting-icon" +
-                  (state.isSync ? " icon-rotate" : "")
-                }
-                style={{ fontSize: "25px" }}
-              ></span>
-            </span>
-          </div>
-        )}
+              style={{ fontSize: "25px" }}
+            ></span>
+          </span>
+        </div>
       </div>
-
-      {!isAuthed &&
-      !state.isHidePro &&
-      window.location.hostname !== "web.koodoreader.cn" ? (
-        <div className="header-report-container">
-          <span
-            style={{ textDecoration: "underline" }}
-            onClick={() => {
-              if (
-                window.location.hostname !== "web.koodoreader.com" &&
-                !isElectron
-              ) {
-                handleSetting(true);
-                handleSettingMode("account");
-                return;
-              }
-              navigate("/login");
-            }}
-          >
-            <Trans>Pro version</Trans>
-            <span> </span>
-          </span>
-
-          <span
-            className="icon-close icon-pro-close"
-            onClick={() => {
-              ConfigService.setReaderConfig("isHidePro", "yes");
-              setPartialState({ isHidePro: true });
-            }}
-          ></span>
-        </div>
-      ) : null}
-      {isAuthed &&
-      userInfo &&
-      ((userInfo.type === "pro" &&
-        userInfo.valid_until < new Date().getTime() / 1000 + 30 * 24 * 3600) ||
-        (userInfo.type === "trial" &&
-          userInfo.valid_until <
-            new Date().getTime() / 1000 + 3 * 24 * 3600)) ? (
-        <div className="header-report-container">
-          <span
-            data-tooltip-id="my-tooltip"
-            data-tooltip-content={i18n.t("Your trial will expire in", {
-              ttl: Math.ceil(
-                (userInfo.valid_until - new Date().getTime() / 1000) /
-                  (24 * 3600)
-              ),
-            })}
-          >
-            <span
-              style={{ textDecoration: "underline" }}
-              onClick={async () => {
-                let response = await getTempToken();
-                if (response.code === 200) {
-                  let tempToken = response.data.access_token;
-                  let deviceUuid = await TokenService.getFingerprint();
-                  openInBrowser(
-                    getWebsiteUrl() +
-                      getWebsiteLang() +
-                      "/pricing?temp_token=" +
-                      tempToken +
-                      "&device_uuid=" +
-                      deviceUuid +
-                      "&region=" +
-                      getServerRegion()
-                  );
-                } else if (response.code === 401) {
-                  handleFetchAuthed();
-                }
-              }}
-            >
-              <Trans>Renew Pro</Trans>
-            </span>
-          </span>
-        </div>
-      ) : null}
-      {isAuthed &&
-      userInfo &&
-      userInfo.type === "trial" &&
-      userInfo.valid_until > new Date().getTime() / 1000 + 3 * 24 * 3600 ? (
-        <div className="header-report-container" style={{ right: "200px" }}>
-          <span
-            data-tooltip-id="my-tooltip"
-            data-tooltip-content={i18n.t("Your trial will expire in", {
-              ttl: Math.ceil(
-                (userInfo.valid_until - new Date().getTime() / 1000) /
-                  (24 * 3600)
-              ),
-            })}
-          >
-            <span
-              style={{ textDecoration: "underline" }}
-              onClick={async () => {
-                let response = await getTempToken();
-                if (response.code === 200) {
-                  let tempToken = response.data.access_token;
-                  let deviceUuid = await TokenService.getFingerprint();
-                  openInBrowser(
-                    getWebsiteUrl() +
-                      getWebsiteLang() +
-                      "/pricing?temp_token=" +
-                      tempToken +
-                      "&device_uuid=" +
-                      deviceUuid +
-                      "&region=" +
-                      getServerRegion()
-                  );
-                } else if (response.code === 401) {
-                  handleFetchAuthed();
-                }
-              }}
-            >
-              <Trans>In trial</Trans>
-            </span>
-          </span>
-        </div>
-      ) : null}
-      {KookitConfig.CloudMode !== "production" ? (
-        <div className="header-report-container" style={{ right: "300px" }}>
-          <span
-            style={{
-              color: "red",
-              opacity: 1,
-              fontWeight: "bold",
-            }}
-          >
-            <Trans>TEST</Trans>
-            <span> </span>
-          </span>
-        </div>
-      ) : null}
 
       <ImportLocal
         {...({
           handleDrag: props.handleDrag,
         } as any)}
       />
-      <SupportDialog />
       <UpdateInfo />
     </div>
   );

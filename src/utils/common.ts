@@ -2344,7 +2344,7 @@ export const getDefaultOcrEngine = (currentBook: any) => {
   const engine = ConfigService.getReaderConfig(
     isScanned ? "scannedOcrEngine" : "textOcrEngine"
   );
-  if (engine) return engine;
+  if (engine && engine !== "official-ai-ocr") return engine;
   if (isScanned) {
     return "paddle";
   } else {
@@ -2445,8 +2445,6 @@ export const getDefaultOcrLang = (
         (item) => item.lang === ConfigService.getReaderConfig("lang")
       )?.value || "chi_sim"
     );
-  } else if (engine === "official-ai-ocr") {
-    return "general";
   } else if (engine === "system-ocr") {
     return "auto";
   } else if (engine === "paddle") {

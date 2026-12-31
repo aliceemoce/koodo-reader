@@ -29,7 +29,7 @@ import {
 } from "../../utils/common";
 import DatabaseService from "../../utils/storage/databaseService";
 import { BookHelper } from "../../assets/lib/kookit.min";
-import { analyzeBookTitle } from "../../utils/request/reader";
+import { localAnalyzeBookTitle } from "../../utils/request/aiCompletion";
 import { convertCajToPdf, isCajFormat } from "../../utils/file/cajUtil";
 import {
   buildImportRecords,
@@ -288,7 +288,6 @@ const ImportLocal = (props: ImportLocalProps) => {
         if (isPreventAdd) {
           //ignore
         } else if (
-          isAuthed &&
           ConfigService.getItem("defaultSyncOption")
         ) {
           await BookUtil.addBook(
@@ -319,7 +318,7 @@ const ImportLocal = (props: ImportLocalProps) => {
       } else {
         if (
           !isImportPath ||
-          (isAuthed && ConfigService.getItem("defaultSyncOption"))
+          ConfigService.getItem("defaultSyncOption")
         ) {
           await BookUtil.addBook(
             book.key,
@@ -383,13 +382,12 @@ const ImportLocal = (props: ImportLocalProps) => {
   const analyzeBookMetadata = async (book: BookModel, bookName: string) => {
     if (
       ConfigService.getReaderConfig("isAIAnalyzeTitle") !== "yes" ||
-      !isAuthed ||
       book.name !== bookName
     ) {
       return;
     }
     try {
-      const response = await analyzeBookTitle(book.name);
+      const response = await localAnalyzeBookTitle(book.name);
       if (response && response.code === 200 && response.data?.name) {
         book.name = response.data.name;
         book.author = response.data.author || book.author;

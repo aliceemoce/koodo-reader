@@ -76,15 +76,8 @@ const UpdateInfo = () => {
           return;
         }
         if (compareVersions(newVersion, packageInfo.version) > 0) {
-          if (
-            ConfigService.getReaderConfig("isDisableUpdate") !== "yes" ||
-            useAppStore.getState().manager.isAuthed
-          ) {
-            setUpdateLog(res);
-            handleNewDialog(true);
-          } else {
-            handleNewWarning(true);
-          }
+          setUpdateLog(res);
+          handleNewDialog(true);
         }
       }
     })();
@@ -128,33 +121,14 @@ const UpdateInfo = () => {
               )}
             </div>
           </div>
-          {(isAuthed && updateLog.skippable === "yes") ||
-          !isAuthed ? (
-            <div
-              className="setting-close-container"
-              onClick={() => {
-                handleClose();
-              }}
-            >
-              <span className="icon-close setting-close"></span>
-            </div>
-          ) : (
-            <div
-              className="update-log-out-button"
-              style={{}}
-              onClick={async () => {
-                await handleClearToken();
-                handleFetchAuthed();
-                handleFetchDataSourceList();
-                handleFetchDefaultSyncOption();
-                handleLoginOptionList([]);
-                toast.success(t("Log out successful"));
-                handleClose();
-              }}
-            >
-              {t("Exit Pro")}
-            </div>
-          )}
+          <div
+            className="setting-close-container"
+            onClick={() => {
+              handleClose();
+            }}
+          >
+            <span className="icon-close setting-close"></span>
+          </div>
           <div className="update-dialog-info" style={{ height: 420 }}>
             <div className="new-version-animation">
               <LazyLottie

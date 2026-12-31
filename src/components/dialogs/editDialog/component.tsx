@@ -2,7 +2,6 @@ import { useLatest } from "../../../utils/hooks/useLatest";
 import { useTranslation } from "react-i18next";
 import React, { useEffect, useRef, useState } from "react";
 import "./editDialog.css";
-import "../metadataDialog/metadataDialog.css";
 
 import { Trans } from "react-i18next";
 import { useAppStore } from "../../../store/useAppStore";
@@ -10,21 +9,15 @@ import toast from "react-hot-toast";
 import DatabaseService from "../../../utils/storage/databaseService";
 import CoverUtil from "../../../utils/file/coverUtil";
 import { isElectron } from "react-device-detect";
-import MetadataDialog from "../metadataDialog";
-import { MetadataResult } from "../metadataDialog/types";
-import {
-  formatDateToDay,
-  trimSpecialCharacters,
-} from "../../../utils/common";
-import { analyzeBookTitle } from "../../../utils/request/reader";
+import { trimSpecialCharacters } from "../../../utils/common";
+import { localAnalyzeBookTitle } from "../../../utils/request/aiCompletion";
 
 export interface EditDialogState {
   isCheck: boolean;
   coverPreview: string;
   bookPath: string;
   isMetadataDialogOpen: boolean;
-  pendingName: string;
-  pendingAuthor: string;
+  pendingName: string;  pendingAuthor: string;
   pendingPublisher: string;
   pendingDescription: string;
   pendingPublishedDate: string;
@@ -127,65 +120,7 @@ const EditDialog = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleApplyMetadata = (metadata: MetadataResult) => {
-    const published = metadata.published || metadata.publishedDate;
-    if (metadata.name !== undefined && nameRef.current) {
-      nameRef.current.value = metadata.name;
-    }
-    if (metadata.author !== undefined && authorRef.current) {
-      authorRef.current.value = metadata.author;
-    }
-    if (metadata.publisher !== undefined && publisherRef.current) {
-      publisherRef.current.value = metadata.publisher;
-    }
-    if (published !== undefined && publishedRef.current) {
-      publishedRef.current.value = formatDateToDay(published);
-    }
-    if (metadata.modified !== undefined && modifiedRef.current) {
-      modifiedRef.current.value = formatDateToDay(metadata.modified);
-    }
-    if (metadata.identifier !== undefined && identifierRef.current) {
-      identifierRef.current.value = metadata.identifier;
-    }
-    if (metadata.language !== undefined && languageRef.current) {
-      languageRef.current.value = metadata.language;
-    }
-    if (metadata.subject !== undefined && subjectRef.current) {
-      subjectRef.current.value = metadata.subject;
-    }
-    if (metadata.rights !== undefined && rightsRef.current) {
-      rightsRef.current.value = metadata.rights;
-    }
-    if (metadata.isbn !== undefined && isbnRef.current) {
-      isbnRef.current.value = metadata.isbn;
-    }
-    if (metadata.layout !== undefined && layoutRef.current) {
-      layoutRef.current.value = metadata.layout;
-    }
-    if (metadata.description !== undefined && descriptionRef.current) {
-      descriptionRef.current.value = metadata.description;
-    }
-    setState((prev) => ({
-      ...prev,
-      pendingName: metadata.name || "",
-      pendingAuthor: metadata.author || "",
-      pendingPublisher: metadata.publisher || "",
-      pendingDescription: metadata.description || "",
-      pendingPublishedDate: metadata.published || metadata.publishedDate || "",
-      pendingCover: metadata.cover || "",
-      coverPreview: metadata.cover
-        ? metadata.cover.replace(/^http:/, "https:")
-        : prev.coverPreview,
-    }));
-  };
-
   const handleAnalyzeTitle = async () => {
-    if (!isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     if (stateRef.current.isAnalyzing) return;
     const title = trimSpecialCharacters(
       nameRef.current?.value || currentBook.name || ""
@@ -193,7 +128,7 @@ const EditDialog = () => {
     if (!title) return;
     setState((prev) => ({ ...prev, isAnalyzing: true }));
     try {
-      const response = await analyzeBookTitle(title);
+      const response = await localAnalyzeBookTitle(title);
       if (response && response.code === 200 && response.data?.name) {
         if (nameRef.current) {
           nameRef.current.value = response.data.name;
@@ -291,49 +226,8 @@ const EditDialog = () => {
   const { coverPreview } = state;
   return (
     <div className="edit-dialog-container">
-      {state.isMetadataDialogOpen && (
-        <MetadataDialog
-          {...({
-            currentBookName: trimSpecialCharacters(
-              nameRef.current?.value || currentBook.name || ""
-            ),
-            currentBookAuthor:
-              authorRef.current?.value || currentBook.author || "",
-            handleMetadataDialog: (isShow) => {
-              setState((prev) => ({
-                ...prev,
-                isMetadataDialogOpen: isShow,
-              }));
-            },
-            handleApplyMetadata: handleApplyMetadata,
-          } as any)}
-        />
-      )}
-      <div className="edit-dialog-title" style={{ position: "relative" }}>
+      <div className="edit-dialog-title">
         <Trans>Edit Book</Trans>
-        <div
-          style={{
-            fontSize: 16,
-            color: "rgb(231, 69, 69)",
-            position: "absolute",
-            right: 20,
-            top: 23,
-            cursor: "pointer",
-            opacity: 0.8,
-          }}
-          onClick={() => {
-            if (!isAuthed) {
-              toast(t("Please upgrade to Pro to use this feature"));
-              handleSetting(true);
-              handleSettingMode("account");
-              return;
-            }
-            setState((prev) => ({ ...prev, isMetadataDialogOpen: true }));
-          }}
-        >
-          <Trans>Get metadata</Trans>
-          <span style={{ fontSize: "13px", color: "#f16464" }}> (Pro)</span>
-        </div>
       </div>
 
       <div className="edit-dialog-body">

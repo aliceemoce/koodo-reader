@@ -23,7 +23,7 @@ import { getTextRules } from "../../utils/common";
 import "./textToSpeech.css";
 import SwitchRow from "../readerSettings/switchRow";
 import { fetchUserInfo } from "../../utils/request/user";
-import { getSplitSentence } from "../../utils/request/reader";
+import { localSplitSentences } from "../../utils/request/aiCompletion";
 import { Howl } from "howler";
 import { useAppStore } from "../../store/useAppStore";
 
@@ -301,12 +301,6 @@ const TextToSpeech = () => {
   };
   const handleMultiRoleToggle = (enabled: boolean) => {
     if (enabled) {
-      if (!isAuthed) {
-        toast(t("Please upgrade to Pro to use this feature"));
-        handleSetting(true);
-        handleSettingMode("account");
-        return;
-      }
       ConfigService.setListConfig(currentBook.key, "multiRoleVoiceBooks");
     } else {
       ConfigService.deleteListConfig(currentBook.key, "multiRoleVoiceBooks");
@@ -371,10 +365,6 @@ const TextToSpeech = () => {
     }
 
     if (engine === "official-ai-voice-plugin") {
-      if (!isAuthed) {
-        toast(t("Please upgrade to Pro to use this feature"));
-        return;
-      }
       await fetchUserInfo();
     }
 
@@ -498,16 +488,9 @@ const TextToSpeech = () => {
       );
       return;
     }
-    if (isAuthed && ConfigService.getReaderConfig("voiceEngine") !== "system") {
-      toast.loading(t("Loading audio, please wait..."), {
-        id: "tts-load",
-      });
-      await fetchUserInfo();
-    }
     if (
       ConfigService.getReaderConfig("voiceEngine") ===
-        "official-ai-voice-plugin" &&
-      !isAuthed
+      "official-ai-voice-plugin"
     ) {
       ConfigService.setReaderConfig("voiceEngine", "system");
     }
@@ -595,12 +578,6 @@ const TextToSpeech = () => {
 
     const currentIndex = stateRef.current.currentIndex;
 
-    // 鉴权检查（AI 语音）
-    if (newVoiceEngine === "official-ai-voice-plugin" && !isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      return;
-    }
-
     // 停止系统语音
     window.speechSynthesis && window.speechSynthesis.cancel();
 
@@ -614,14 +591,6 @@ const TextToSpeech = () => {
 
     // 重置内存中的音频路径缓存（适用于所有引擎切换；磁盘 tts 缓存按内容哈希命名，切换语音无需清除）
     TTSUtil.setAudioPaths();
-
-    // AI 语音需要刷新用户信息
-    if (isAuthed && newVoiceEngine !== "system") {
-      toast.loading(t("Loading audio, please wait..."), {
-        id: "tts-load",
-      });
-      await fetchUserInfo();
-    }
 
     // 非多角色模式下，将 nodeList 所有节点更新为新语音
     if (!stateRef.current.multiRoleEnabled) {
@@ -681,7 +650,7 @@ const TextToSpeech = () => {
       nodeTextList = nodeTextList.slice(speechStartIndex);
     }
     clearSpeechStartState();
-    if (!stateRef.current.multiRoleEnabled || !isAuthed) {
+    if (!stateRef.current.multiRoleEnabled) {
       nodeList = nodeTextList.map((text: string) => {
         return {
           text,
@@ -745,7 +714,7 @@ const TextToSpeech = () => {
       let splitTextList = rawNodeList.flatMap((texts, index) =>
         texts.map((text) => ({ text, index: index }))
       );
-      let res = await getSplitSentence(splitTextList);
+      let res = await localSplitSentences(splitTextList);
       toast.dismiss("tts-load");
 
       const narratorVoice = narratorVoiceInfo || {
@@ -1268,12 +1237,6 @@ const TextToSpeech = () => {
                 return;
               }
               const newEngine = voice.plugin || "system";
-              if (newEngine === "official-ai-voice-plugin" && !isAuthed) {
-                toast(t("Please upgrade to Pro to use this feature"));
-                handleSetting(true);
-                handleSettingMode("account");
-                return;
-              }
               ConfigService.setReaderConfig("voiceName", voiceName);
               ConfigService.setReaderConfig("voiceEngine", newEngine);
               if (
@@ -1366,7 +1329,6 @@ const TextToSpeech = () => {
           title={
             <>
               <Trans>Multi-role speech</Trans>
-              <span style={{ fontSize: "13px", color: "#f16464" }}> (Pro)</span>
             </>
           }
           titleStyle={{ width: "calc(100% - 50px)" }}
@@ -1443,12 +1405,6 @@ const TextToSpeech = () => {
                 </option>
                 <option value="system" className="lang-setting-option">
                   {t("System voice")}
-                </option>
-                <option
-                  value="official-ai-voice-plugin"
-                  className="lang-setting-option"
-                >
-                  {t("Official Voice")}
                 </option>
                 <option value="custom" className="lang-setting-option">
                   {t("Custom voice")}

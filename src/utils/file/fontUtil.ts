@@ -243,9 +243,9 @@ class FontUtil {
     window.dispatchEvent(new Event("font-list-changed"));
   }
 
-  static getFeaturedFontUrl(fontPath: string, isAuthed: boolean): string {
+  static getFeaturedFontUrl(fontPath: string, _isAuthed?: boolean): string {
     const base =
-      getServerRegion() === "china" && isAuthed
+      getServerRegion() === "china"
         ? "https://storage.koodoreader.cn"
         : "https://storage.koodoreader.com";
     return `${base}/fonts${fontPath}`;

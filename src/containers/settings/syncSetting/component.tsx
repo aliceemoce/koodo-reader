@@ -162,12 +162,6 @@ const SyncSetting = () => {
       );
       return;
     }
-    if (!isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
     if (
       !isElectron &&
       driveList.find((item) => item.value === targetDrive)?.needExtension
@@ -175,15 +169,6 @@ const SyncSetting = () => {
       if (!(await confirmBrowserExtensionAsync())) {
         return;
       }
-    }
-    if (
-      driveList.find((item) => item.value === targetDrive)?.isPro &&
-      !isAuthed
-    ) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
     }
     handleSettingDrive(targetDrive);
     let settingDrive = targetDrive;
@@ -235,20 +220,11 @@ const SyncSetting = () => {
       ConfigService.setListConfig(settingDrive, "dataSourceList");
       toast.success(i18n.t("Binding successful"), { id: "adding-sync-id" });
       if (
-        isAuthed &&
         !ConfigService.getItem("defaultSyncOption") &&
         settingDrive !== "microsoft_exp"
       ) {
         ConfigService.setItem("defaultSyncOption", settingDrive);
-        if (ConfigService.getReaderConfig("isEnableKoodoSync") === "yes") {
-          resetKoodoSync();
-        }
         handleFetchDefaultSyncOption();
-      } else if (
-        ConfigService.getItem("defaultSyncOption") === settingDrive &&
-        ConfigService.getReaderConfig("isEnableKoodoSync") === "yes"
-      ) {
-        resetKoodoSync();
       }
       handleFetchDataSourceList();
       handleSettingDrive("");
@@ -311,32 +287,9 @@ const SyncSetting = () => {
     if (!newValue) {
       return;
     }
-    if (!isAuthed) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
-      return;
-    }
-
     ConfigService.setItem("defaultSyncOption", newValue);
-    if (ConfigService.getReaderConfig("isEnableKoodoSync") === "yes") {
-      resetKoodoSync();
-    }
     handleFetchDefaultSyncOption();
     toast.success(t("Change successful"));
-    if (
-      !(await ConfigUtil.isCloudEmpty()) &&
-      ConfigService.getReaderConfig("isEnableKoodoSync") === "yes"
-    ) {
-      toast(
-        t(
-          "This data source already contains a library. If you need to merge local and cloud data, please turn off Koodo Sync and resync."
-        ),
-        {
-          duration: 10000,
-        }
-      );
-    }
   };
 
   const handleSelectBackupOrRestoreSource = async (
@@ -368,15 +321,6 @@ const SyncSetting = () => {
           "Koodo Reader's web version are limited by the browser, for more powerful features, please download the desktop version."
         )
       );
-      return;
-    }
-    if (
-      driveList.find((item) => item.value === targetDrive)?.isPro &&
-      !isAuthed
-    ) {
-      toast(t("Please upgrade to Pro to use this feature"));
-      handleSetting(true);
-      handleSettingMode("account");
       return;
     }
     setState((prevState) => ({
@@ -579,22 +523,11 @@ const SyncSetting = () => {
       });
     }
     if (
-      isAuthed &&
       !ConfigService.getItem("defaultSyncOption") &&
       settingDrive !== "microsoft_exp"
     ) {
       ConfigService.setItem("defaultSyncOption", settingDrive);
-      if (ConfigService.getReaderConfig("isEnableKoodoSync") === "yes") {
-        resetKoodoSync();
-      }
       handleFetchDefaultSyncOption();
-    } else if (
-      isBound &&
-      isAuthed &&
-      ConfigService.getItem("defaultSyncOption") === settingDrive &&
-      ConfigService.getReaderConfig("isEnableKoodoSync") === "yes"
-    ) {
-      resetKoodoSync();
     }
     handleFetchDataSourceList();
     handleSettingDrive("");
@@ -615,22 +548,6 @@ const SyncSetting = () => {
               switch (item.propName) {
                 case "isEnableKoodoSync":
                   handleToggleSetting(item.propName);
-                  let encryptToken = await TokenService.getToken(
-                    defaultSyncOption + "_token"
-                  );
-                  await updateUserConfig({
-                    is_enable_koodo_sync:
-                      ConfigService.getReaderConfig("isEnableKoodoSync"),
-                    default_sync_option: defaultSyncOption,
-                    default_sync_token: encryptToken || "",
-                  });
-                  let userInfo = await handleFetchUserInfo();
-                  if (
-                    ConfigService.getReaderConfig("isEnableKoodoSync") === "yes"
-                  ) {
-                    cloudSyncFunc(userInfo);
-                  }
-
                   break;
                 case "autoOffline":
                   handleToggleSetting(item.propName);
@@ -765,7 +682,7 @@ const SyncSetting = () => {
                   }}
                 >
                   <span className="account-login-option-label">
-                    {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                    {t(item.label)}
                   </span>
                 </div>
               );
@@ -1138,7 +1055,7 @@ const SyncSetting = () => {
                 key={item.value}
                 className="lang-setting-option"
               >
-                {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                {t(item.label)}
               </option>
             ))}
         </select>
@@ -1160,7 +1077,7 @@ const SyncSetting = () => {
                 key={item.value}
                 className="lang-setting-option"
               >
-                {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                {t(item.label)}
               </option>
             ))}
         </select>
@@ -1195,7 +1112,7 @@ const SyncSetting = () => {
                 key={item.value}
                 className="lang-setting-option"
               >
-                {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                {t(item.label)}
               </option>
             ))}
         </select>
@@ -1230,14 +1147,14 @@ const SyncSetting = () => {
                 key={item.value}
                 className="lang-setting-option"
               >
-                {t(item.label) + (item.isPro ? " (Pro)" : "")}
+                {t(item.label)}
               </option>
             ))}
         </select>
       </div>
 
-      {isAuthed && renderSwitchOption(syncSettingList)}
-      {isAuthed && (
+      {renderSwitchOption(syncSettingList)}
+      {(
         <>
           <div className="setting-dialog-new-title">
             <Trans>Scheduled sync interval</Trans>

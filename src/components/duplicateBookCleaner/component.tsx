@@ -29,6 +29,28 @@ const formatChars = (chars: number): string => {
   return `${(chars / 10000).toFixed(1)} 万字`;
 };
 
+const pickTopKeepKey = (group: DuplicateGroup): string => {
+  let bestKey = "";
+  let best: any = null;
+  group.members.forEach((member) => {
+    if (member.role !== "keep") return;
+    const book = member.book;
+    if (
+      !best ||
+      book.chapterCount > best.chapterCount ||
+      (book.chapterCount === best.chapterCount &&
+        book.totalChars > best.totalChars) ||
+      (book.chapterCount === best.chapterCount &&
+        book.totalChars === best.totalChars &&
+        book.size > best.size)
+    ) {
+      best = book;
+      bestKey = book.key;
+    }
+  });
+  return bestKey;
+};
+
 const DuplicateBookCleaner = () => {
   const handleFetchBooks = useAppStore((s) => s.handleFetchBooks);
   const [scanning, setScanning] = useState(false);
@@ -291,7 +313,9 @@ const DuplicateBookCleaner = () => {
           </div>
         ) : null}
 
-        {visibleGroupList.map((group) => (
+        {visibleGroupList.map((group) => {
+          const topKeepKey = pickTopKeepKey(group);
+          return (
           <div className="dup-book-group" key={group.id}>
             <div className="dup-book-group-head">
               <div className="dup-book-group-name" title={group.name}>
@@ -322,7 +346,9 @@ const DuplicateBookCleaner = () => {
                 <div className="dup-book-row-main">
                   <div className="dup-book-row-title">
                     {member.role === "keep"
-                      ? "最全版本"
+                      ? member.book.key === topKeepKey
+                        ? "最全版本"
+                        : "保留（与其他保留版本内容不同）"
                       : member.relation === "identical"
                         ? "与保留本完全相同"
                         : `被保留本覆盖（少 ${member.missingChapters || 0} 章）`}
@@ -340,7 +366,8 @@ const DuplicateBookCleaner = () => {
               </label>
             ))}
           </div>
-        ))}
+          );
+        })}
 
         {hasMoreGroups ? (
           <div className="dup-book-load-more">

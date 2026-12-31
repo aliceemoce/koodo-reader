@@ -411,10 +411,6 @@ const Manager = () => {
           handleAddDialog(false);
           handleDetailDialog(false);
           handleLoadingDialog(false);
-          if (!isAuthed) {
-            handleNewDialog(false);
-            handleShowSupport(false);
-          }
           handleLocalFileDialog(false);
           handleImportDialog(false);
           handleOPDSDialog(false);

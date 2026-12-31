@@ -357,7 +357,7 @@ const Viewer = (props: ViewerProps) => {
     let ocrCacheEngine = rawOcrEngine;
     let ocrLang = getDefaultOcrLang(rawOcrEngine, propsRef.current.currentBook);
     const serverRegion =
-      getServerRegion() === "china" && propsRef.current.isAuthed
+      getServerRegion() === "china"
         ? "china"
         : "global";
     let externalWorker: {
@@ -478,7 +478,7 @@ const Viewer = (props: ViewerProps) => {
         fullTranslationMode:
           ConfigService.getAllListConfig("fullTranslationBooks").includes(
             propsRef.current.currentBook.key
-          ) && propsRef.current.isAuthed
+          )
             ? ConfigService.getReaderConfig("fullTranslationMode")
             : "no",
         textOrientation: ConfigService.getReaderConfig("textOrientation"),

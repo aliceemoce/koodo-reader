@@ -30,7 +30,6 @@ import {
   updateDiscordPresence,
   clearDiscordPresence,
 } from "../../utils/reader/discordRPC";
-import SupportDialog from "../../components/dialogs/supportDialog";
 import ReaderTopToolbar from "../../components/readerTopToolbar";
 import {
   READER_DIALOG_CLOSE_EVENT,
@@ -495,18 +494,6 @@ const Reader = () => {
         window.currentBookKey = "";
       }
       propsRef.current.handleFetchBooks();
-      propsRef.current.handleFetchAuthed();
-      if (
-        key &&
-        ConfigService.getAllListConfig("convertPDFBooks").includes(key) &&
-        ConfigService.getReaderConfig(
-          propsRef.current.currentBook?.description?.indexOf("scanned") > -1
-            ? "scannedOcrEngine"
-            : "textOcrEngine"
-        ) === "official-ai-ocr"
-      ) {
-        await propsRef.current.handleFetchUserInfo();
-      }
       DatabaseService.getRecord(key, "books").then((book: Book | null) => {
         if (cancelled) return;
         book = book || JSON.parse(ConfigService.getItem("tempBook") || "{}");
@@ -914,7 +901,6 @@ const Reader = () => {
         </KeepMounted>
       </div>
       {isAnnotationOpen && <AnnotationDialog />}
-      <SupportDialog />
       {isOpenPopupOptionDialog && (
         <>
           <PopupOptionDialog />

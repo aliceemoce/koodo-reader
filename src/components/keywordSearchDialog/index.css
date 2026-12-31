@@ -126,7 +126,9 @@
   font-size: 14px;
   outline: none;
   box-sizing: border-box;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 
 .keyword-search-input::placeholder {
@@ -281,7 +283,11 @@
   cursor: pointer;
   font-family: inherit;
   line-height: 1;
-  transition: background 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s,
+    opacity 0.15s;
 }
 
 .keyword-search-token-button:hover:not(:disabled) {
@@ -529,7 +535,9 @@
   border: 1px solid #e5e7eb;
   border-radius: 12px;
   background: #ffffff;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 
 .keyword-search-book:hover {
@@ -633,7 +641,9 @@
 
 .keyword-search-keyword-count.clickable {
   cursor: pointer;
-  transition: background 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    background 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .keyword-search-keyword-count.clickable:hover {
@@ -675,7 +685,9 @@
   font-size: 12px;
   line-height: 1.4;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .keyword-search-more-btn:hover:not(:disabled) {
@@ -693,7 +705,9 @@
   background: #f8fafc;
   border-radius: 0 8px 8px 0;
   padding: 8px 10px;
-  transition: background 0.15s ease, box-shadow 0.15s ease,
+  transition:
+    background 0.15s ease,
+    box-shadow 0.15s ease,
     border-color 0.15s ease;
 }
 
@@ -1046,4 +1060,218 @@
 }
 .keyword-search-reader-panel .keyword-search-footer {
   display: none;
+}
+
+.keyword-search-mining-panel {
+  margin: 0;
+  padding: 14px 22px 12px;
+  background: #f5f9ff;
+  border-bottom: 1px solid #dbe6ff;
+  flex-shrink: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
+.keyword-search-mining-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.keyword-search-mining-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #1e3a8a;
+}
+
+.keyword-search-mining-subtitle {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #4b5563;
+}
+
+.keyword-search-mining-input-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+  margin-top: 10px;
+}
+
+.keyword-search-mining-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 64px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 9px 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #111827;
+  font-size: 13px;
+  line-height: 1.5;
+  font-family: inherit;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.keyword-search-mining-input:focus {
+  border-color: var(--kw-accent);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+
+.keyword-search-mining-input:disabled {
+  opacity: 0.65;
+}
+
+.keyword-search-mining-progress {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #374151;
+}
+
+.keyword-search-mining-progress .keyword-search-progress-track {
+  margin-top: 6px;
+}
+
+.keyword-search-mining-plan {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #4b5563;
+  word-break: break-word;
+}
+
+.keyword-search-mining-error {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+.keyword-search-mining-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #4b5563;
+}
+
+.keyword-search-mining-summary span {
+  white-space: nowrap;
+}
+
+.keyword-search-mining-table-wrap {
+  margin-top: 8px;
+  border: 1px solid #dbe6ff;
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: auto;
+  max-height: 280px;
+}
+
+.keyword-search-mining-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.keyword-search-mining-table th,
+.keyword-search-mining-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #eef2f7;
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.keyword-search-mining-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #eff6ff;
+  color: #1e3a8a;
+  font-weight: 600;
+}
+
+.keyword-search-mining-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.keyword-search-mining-table td.keyword-search-mining-sample {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #6b7280;
+}
+
+.keyword-search-mining-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.keyword-search-mining-badge.seed {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.keyword-search-mining-badge.attribute {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.keyword-search-mining-badge.suggested {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.keyword-search-mining-badge.weak {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.keyword-search-mining-badge.noise {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.keyword-search-mining-row-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.keyword-search-mining-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.keyword-search-mining-selection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: #374151;
+  word-break: break-word;
+}
+
+.keyword-search-mining-action-buttons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }

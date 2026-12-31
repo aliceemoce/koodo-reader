@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
@@ -35,6 +41,15 @@ import {
   extractKeywordsWithAI,
   summarizeSearchResultsWithAI,
 } from "../../utils/keywordSearch/ai";
+import {
+  analyzeKeywordRequirementWithAI,
+  buildFallbackKeywordPlan,
+  buildKeywordMiningResult,
+  hasKeywordMiningAIModel,
+  KeywordMiningProgress,
+  KeywordMiningResult,
+  KeywordPlan,
+} from "../../utils/keywordSearch/mining";
 import { useKeywordSearchStore } from "../../store/keywordSearchStore";
 import { useAppStore } from "../../store/useAppStore";
 import {
@@ -67,7 +82,20 @@ const renderHighlighted = (text: string, keywords: string[]) => {
 };
 
 const keywordChipKey = (keyword: string): string =>
-  String(keyword || "").trim().toLocaleLowerCase();
+  String(keyword || "")
+    .trim()
+    .toLocaleLowerCase();
+
+const formatPercent = (value: number): string =>
+  `${Math.round(Math.max(0, Number(value) || 0) * 100)}%`;
+
+const MINING_ROLE_LABEL: Record<string, string> = {
+  seed: "种子词",
+  attribute: "高置信属性词",
+  suggested: "建议词",
+  weak: "弱相关",
+  noise: "噪声词",
+};
 
 const formatTime = (timestamp: number) => {
   try {
@@ -146,6 +174,20 @@ const KeywordSearchDialog = ({
     () => new Set()
   );
   const [clearingIndex, setClearingIndex] = useState(false);
+  const [miningOpen, setMiningOpen] = useState(false);
+  const [miningRequirement, setMiningRequirement] = useState("");
+  const [miningLoading, setMiningLoading] = useState(false);
+  const [miningScanning, setMiningScanning] = useState(false);
+  const [miningProgress, setMiningProgress] =
+    useState<KeywordMiningProgress | null>(null);
+  const [miningPlan, setMiningPlan] = useState<KeywordPlan | null>(null);
+  const [miningResult, setMiningResult] = useState<KeywordMiningResult | null>(
+    null
+  );
+  const [miningError, setMiningError] = useState("");
+  const [miningIncluded, setMiningIncluded] = useState<string[]>([]);
+  const [miningBlocked, setMiningBlocked] = useState<string[]>([]);
+  const miningCancelRef = useRef(false);
   const cancelRef = useRef(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -262,8 +304,7 @@ const KeywordSearchDialog = ({
     if (!isActive || tab !== "results" || !activeResult) return;
     const applyScrollTop = () => {
       if (!bodyRef.current) return;
-      bodyRef.current.scrollTop =
-        useKeywordSearchStore.getState().scrollTop;
+      bodyRef.current.scrollTop = useKeywordSearchStore.getState().scrollTop;
     };
     applyScrollTop();
     const frame = window.requestAnimationFrame(applyScrollTop);
@@ -275,10 +316,7 @@ const KeywordSearchDialog = ({
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.cancelAnimationFrame(frame);
-      document.removeEventListener(
-        "visibilitychange",
-        handleVisibilityChange
-      );
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [isActive, activeResult, tab, resultView]);
 
@@ -292,7 +330,9 @@ const KeywordSearchDialog = ({
     const present = new Set(parseKeywordQuery(query).map(keywordChipKey));
     setDisabledKeywords((prev) => {
       if (!prev.size) return prev;
-      const next = new Set(Array.from(prev).filter((item) => present.has(item)));
+      const next = new Set(
+        Array.from(prev).filter((item) => present.has(item))
+      );
       return next.size === prev.size ? prev : next;
     });
   }, [query]);
@@ -326,24 +366,28 @@ const KeywordSearchDialog = ({
     }
   };
 
-  const handleSearch = async () => {
+  const handleSearch = async (overrideKeywords?: string[]) => {
     if (searching) {
       cancelRef.current = true;
       setStopping(true);
       return;
     }
     const parsedKeywords = parseKeywordQuery(query);
-    const keywords = parsedKeywords.filter(
-      (keyword) => !disabledKeywords.has(keywordChipKey(keyword))
-    );
-    if (parsedKeywords.length > 0 && keywords.length === 0) {
-      toast.error("请至少启用一个关键词");
-      return;
-    }
-    if (keywords.length === 0) {
-      toast.error("请输入至少一个关键词");
-      inputRef.current?.focus();
-      return;
+    const keywords = overrideKeywords?.length
+      ? overrideKeywords
+      : parsedKeywords.filter(
+          (keyword) => !disabledKeywords.has(keywordChipKey(keyword))
+        );
+    if (!overrideKeywords?.length) {
+      if (parsedKeywords.length > 0 && keywords.length === 0) {
+        toast.error("请至少启用一个关键词");
+        return;
+      }
+      if (keywords.length === 0) {
+        toast.error("请输入至少一个关键词");
+        inputRef.current?.focus();
+        return;
+      }
     }
     const previousResult = useKeywordSearchStore.getState().activeResult;
     if (previousResult && !autoSaved) {
@@ -603,8 +647,7 @@ const KeywordSearchDialog = ({
           item.kind !== "combination" &&
           (item.keywords?.length || 0) === 1 &&
           keywordChipKey(item.keywords[0]) === target
-      ) ||
-      savedSearches.find((item) => keywordChipKey(item.query) === target);
+      ) || savedSearches.find((item) => keywordChipKey(item.query) === target);
     if (single) {
       handleViewSaved(single);
       return;
@@ -614,6 +657,165 @@ const KeywordSearchDialog = ({
     setTab("results");
     toast(`已填入关键词：${keyword}`);
   };
+
+  const handleToggleMiningPanel = () => {
+    setMiningOpen((open) => {
+      const next = !open;
+      if (next && !miningRequirement.trim()) {
+        setMiningRequirement(query.trim());
+      }
+      return next;
+    });
+  };
+
+  const handleStartKeywordMining = async () => {
+    if (miningLoading) return;
+    if (miningScanning) {
+      miningCancelRef.current = true;
+      return;
+    }
+    const requirement = (miningRequirement || query).trim();
+    if (!requirement) {
+      toast.error("请先输入想找的书或属性描述");
+      return;
+    }
+    setMiningRequirement(requirement);
+    setMiningError("");
+    setMiningPlan(null);
+    setMiningResult(null);
+    setMiningIncluded([]);
+    setMiningBlocked([]);
+    setMiningProgress(null);
+    miningCancelRef.current = false;
+    let plan: KeywordPlan;
+    try {
+      setMiningLoading(true);
+      if (hasKeywordMiningAIModel()) {
+        plan = await analyzeKeywordRequirementWithAI(requirement);
+      } else {
+        plan = buildFallbackKeywordPlan(requirement);
+        if (!plan.seeds.length && !plan.candidates.length) {
+          plan = {
+            seeds: parseKeywordQuery(requirement),
+            candidates: [],
+          };
+        }
+        toast("未配置 AI 模型，已按输入内容直接拆词统计");
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "AI 分析关键词需求失败";
+      setMiningError(message);
+      toast.error(message);
+      setMiningLoading(false);
+      return;
+    }
+    setMiningLoading(false);
+    if (miningCancelRef.current) {
+      setMiningScanning(false);
+      return;
+    }
+    if (!plan.seeds.length && !plan.candidates.length) {
+      setMiningError("没有可用于统计的关键词，请换个更具体的描述");
+      return;
+    }
+    setMiningPlan(plan);
+    setMiningScanning(true);
+    try {
+      const rawBooks = await BookUtil.getAllBooks();
+      const books = Array.isArray(rawBooks) ? rawBooks : [];
+      const result = await buildKeywordMiningResult({
+        books: books as KeywordSearchBook[],
+        requirement,
+        plan,
+        onProgress: setMiningProgress,
+        shouldCancel: () => miningCancelRef.current,
+      });
+      setMiningResult(result);
+      if (result.positiveBooks === 0) {
+        toast("统计完成，但种子词没有命中任何书");
+      } else {
+        toast.success(
+          `统计完成：扫描 ${result.scannedBooks} 本，目标书 ${result.positiveBooks} 本`
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "关键词统计失败";
+      if (message === "已停止统计") {
+        toast("已停止关键词统计");
+      } else {
+        setMiningError(message);
+        toast.error(message);
+      }
+    } finally {
+      setMiningScanning(false);
+      setMiningProgress(null);
+    }
+  };
+
+  const handleToggleMiningInclude = (keyword: string) => {
+    setMiningIncluded((prev) =>
+      prev.includes(keyword)
+        ? prev.filter((item) => item !== keyword)
+        : [...prev, keyword]
+    );
+    setMiningBlocked((prev) => prev.filter((item) => item !== keyword));
+  };
+
+  const handleToggleMiningBlock = (keyword: string) => {
+    setMiningBlocked((prev) =>
+      prev.includes(keyword)
+        ? prev.filter((item) => item !== keyword)
+        : [...prev, keyword]
+    );
+    setMiningIncluded((prev) => prev.filter((item) => item !== keyword));
+  };
+
+  const handleSearchWithMiningRules = async () => {
+    const chosen = miningIncluded.length
+      ? miningIncluded
+      : miningResult?.seeds?.length
+        ? miningResult.seeds
+        : parseKeywordQuery(miningRequirement);
+    if (!chosen.length) {
+      toast.error("请先完成统计并选择要使用的关键词");
+      return;
+    }
+    setQuery(chosen.join(" "));
+    setDisabledKeywords(new Set());
+    setMatchMode("any");
+    setTab("results");
+    await handleSearch(chosen);
+  };
+
+  const blockedBookKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!miningResult || !miningBlocked.length) return keys;
+    miningBlocked.forEach((keyword) => {
+      (miningResult.hitBookKeys[keyword] || []).forEach((bookKey) =>
+        keys.add(bookKey)
+      );
+    });
+    return keys;
+  }, [miningResult, miningBlocked]);
+
+  const displayResult = useMemo(() => {
+    if (!activeResult) return null;
+    if (!blockedBookKeys.size) return activeResult;
+    const results = activeResult.results.filter(
+      (hit) => !blockedBookKeys.has(hit.bookKey)
+    );
+    const totalHits = results.reduce((sum, hit) => sum + hit.totalHits, 0);
+    return {
+      ...activeResult,
+      results,
+      stats: {
+        ...activeResult.stats,
+        matchedBooks: results.length,
+        totalHits,
+      },
+    };
+  }, [activeResult, blockedBookKeys]);
 
   const handleOpenBook = async (
     hit: KeywordBookHit,
@@ -871,440 +1073,670 @@ const KeywordSearchDialog = ({
       ? "keyword-search-dialog keyword-search-page"
       : "keyword-search-dialog keyword-search-reader-panel";
   const content = (
-      <div
-        className={containerClass}
-        role={isDialog ? "dialog" : "region"}
-        aria-modal={isDialog ? true : undefined}
-        aria-label="全书关键词搜索"
-        style={{ "--kw-accent": themeColor } as React.CSSProperties}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="keyword-search-header">
-          <div>
-            <div className="keyword-search-title">全书关键词搜索</div>
-            <div className="keyword-search-subtitle">
-              搜索书架所有书籍正文，查看命中书籍、命中次数与上下文
+    <div
+      className={containerClass}
+      role={isDialog ? "dialog" : "region"}
+      aria-modal={isDialog ? true : undefined}
+      aria-label="全书关键词搜索"
+      style={{ "--kw-accent": themeColor } as React.CSSProperties}
+      onMouseDown={(event) => event.stopPropagation()}
+    >
+      <div className="keyword-search-header">
+        <div>
+          <div className="keyword-search-title">全书关键词搜索</div>
+          <div className="keyword-search-subtitle">
+            搜索书架所有书籍正文，查看命中书籍、命中次数与上下文
+          </div>
+        </div>
+        {isDialog || variant === "reader" ? (
+          <button
+            type="button"
+            className="keyword-search-close"
+            aria-label="关闭"
+            onClick={closeDialog}
+          >
+            ×
+          </button>
+        ) : null}
+      </div>
+
+      <div className="keyword-search-panel">
+        <div className="keyword-search-input-row">
+          <input
+            ref={inputRef}
+            className="keyword-search-input"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !searching) {
+                void handleSearch();
+              }
+            }}
+            placeholder="输入关键词，多个关键词用空格分隔（如：黑雨 飞船）"
+            disabled={searching}
+          />
+          <button
+            type="button"
+            className={`keyword-search-btn ${searching ? "danger" : "primary"}`}
+            onClick={() => void handleSearch()}
+            disabled={stopping}
+          >
+            {searching ? (stopping ? "正在停止…" : "停止搜索") : "搜索全部书籍"}
+          </button>
+          <button
+            type="button"
+            className="keyword-search-btn ghost ai"
+            onClick={handleToggleMiningPanel}
+            disabled={searching}
+            title="让 AI 根据需求提出种子词和候选词，再对全库正文统计出现概率、目标覆盖率和提升度，可勾选使用或屏蔽"
+          >
+            {miningOpen ? "✦ 收起 AI 找词" : "✦ AI 找词与统计"}
+          </button>
+        </div>
+        <div className="keyword-search-options-row">
+          <div className="keyword-search-mode-group">
+            <span className="keyword-search-option-label">组合方式</span>
+            <div className="keyword-search-segmented">
+              <button
+                type="button"
+                className={matchMode === "all" ? "active" : ""}
+                onClick={() => setMatchMode("all")}
+                disabled={searching}
+              >
+                同时包含全部关键词
+              </button>
+              <button
+                type="button"
+                className={matchMode === "any" ? "active" : ""}
+                onClick={() => setMatchMode("any")}
+                disabled={searching}
+              >
+                包含任意关键词
+              </button>
             </div>
           </div>
-          {isDialog || variant === "reader" ? (
+          <div className="keyword-search-token-preview">
+            {parsedQuery.map((keyword) => {
+              const disabled = disabledKeywords.has(keywordChipKey(keyword));
+              return (
+                <button
+                  type="button"
+                  className={`keyword-search-token keyword-search-token-button${
+                    disabled ? " disabled" : ""
+                  }`}
+                  key={keyword}
+                  aria-pressed={!disabled}
+                  title={disabled ? "点击启用该关键词" : "点击停用该关键词"}
+                  disabled={searching}
+                  onClick={() => handleToggleKeyword(keyword)}
+                >
+                  {keyword}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="keyword-search-literal-note">
+          每个关键词按输入原文固定字面匹配（不拆词、不改写）；多个关键词可同时检索并分别统计次数，结果优先按命中的关键词种类数排序，其次按总命中次数排序。
+        </div>
+      </div>
+
+      {miningOpen ? (
+        <div className="keyword-search-mining-panel">
+          <div className="keyword-search-mining-head">
+            <div>
+              <div className="keyword-search-mining-title">
+                ✦ AI 找词与属性统计
+              </div>
+              <div className="keyword-search-mining-subtitle">
+                先由 AI
+                根据需求提出种子词和候选词，再扫描全库正文逐本统计：哪些词在目标书里概率高、哪些词出现基本就意味着目标属性；可直接勾选“使用”或“屏蔽”。
+              </div>
+            </div>
             <button
               type="button"
-              className="keyword-search-close"
-              aria-label="关闭"
-              onClick={closeDialog}
+              className="keyword-search-link"
+              onClick={() => setMiningOpen(false)}
+              disabled={miningLoading || miningScanning}
             >
-              ×
+              收起
             </button>
-          ) : null}
-        </div>
-
-        <div className="keyword-search-panel">
-          <div className="keyword-search-input-row">
-            <input
-              ref={inputRef}
-              className="keyword-search-input"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !searching) {
-                  void handleSearch();
-                }
-              }}
-              placeholder="输入关键词，多个关键词用空格分隔（如：黑雨 飞船）"
-              disabled={searching}
+          </div>
+          <div className="keyword-search-mining-input-row">
+            <textarea
+              className="keyword-search-mining-input"
+              value={miningRequirement}
+              onChange={(event) => setMiningRequirement(event.target.value)}
+              placeholder="描述你想找的书或属性，例如：有玉足、嫩足、美足描写的小说；或：主角从男性变成女性、有变身情节的书"
+              disabled={miningLoading || miningScanning}
             />
             <button
               type="button"
-              className={`keyword-search-btn ${searching ? "danger" : "primary"}`}
-              onClick={() => void handleSearch()}
-              disabled={stopping}
+              className="keyword-search-btn primary"
+              onClick={() => void handleStartKeywordMining()}
+              disabled={miningLoading || searching}
             >
-              {searching ? (stopping ? "正在停止…" : "停止搜索") : "搜索全部书籍"}
-            </button>
-            <button
-              type="button"
-              className="keyword-search-btn ghost ai"
-              onClick={() => void handleAIExtractKeywords()}
-              disabled={aiKeywordLoading || searching}
-              title="用已配置的本地模型或 API Key 把描述提取为检索关键词"
-            >
-              {aiKeywordLoading ? "AI 提取中…" : "✦ AI 提取关键词"}
+              {miningLoading
+                ? "AI 分析中…"
+                : miningScanning
+                  ? "停止统计"
+                  : "开始找词并统计"}
             </button>
           </div>
-          <div className="keyword-search-options-row">
-            <div className="keyword-search-mode-group">
-              <span className="keyword-search-option-label">组合方式</span>
-              <div className="keyword-search-segmented">
-                <button
-                  type="button"
-                  className={matchMode === "all" ? "active" : ""}
-                  onClick={() => setMatchMode("all")}
-                  disabled={searching}
-                >
-                  同时包含全部关键词
-                </button>
-                <button
-                  type="button"
-                  className={matchMode === "any" ? "active" : ""}
-                  onClick={() => setMatchMode("any")}
-                  disabled={searching}
-                >
-                  包含任意关键词
-                </button>
+          {miningScanning && miningProgress ? (
+            <div className="keyword-search-mining-progress">
+              <div>
+                正在扫描全库正文索引：{miningProgress.current} /{" "}
+                {miningProgress.total} 本
+              </div>
+              <div className="keyword-search-progress-track">
+                <div
+                  className="keyword-search-progress-bar"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(
+                        (miningProgress.current /
+                          Math.max(1, miningProgress.total)) *
+                          100
+                      )
+                    )}%`,
+                  }}
+                />
               </div>
             </div>
-            <div className="keyword-search-token-preview">
-              {parsedQuery.map((keyword) => {
-                const disabled = disabledKeywords.has(keywordChipKey(keyword));
-                return (
+          ) : null}
+          {miningPlan && (miningScanning || miningLoading) ? (
+            <div className="keyword-search-mining-plan">
+              种子词：{miningPlan.seeds.join(" ") || "无"}
+              {miningPlan.candidates.length
+                ? `；候选词：${miningPlan.candidates.join(" ")}`
+                : ""}
+            </div>
+          ) : null}
+          {miningError ? (
+            <div className="keyword-search-mining-error">{miningError}</div>
+          ) : null}
+          {miningResult ? (
+            <>
+              <div className="keyword-search-mining-summary">
+                <span>
+                  已扫描 {miningResult.scannedBooks} / {miningResult.totalBooks}{" "}
+                  本
+                </span>
+                <span>
+                  种子词圈定目标书 {miningResult.positiveBooks} 本（占{" "}
+                  {formatPercent(miningResult.baseRate)}）
+                </span>
+                <span>
+                  P(属性|词) = 出现该词的书里属于目标书的比例；提升度 =
+                  相对全库基线的倍数
+                </span>
+              </div>
+              {miningResult.positiveBooks === 0 ? (
+                <div className="keyword-search-mining-error">
+                  种子词没有命中任何书，无法定义目标属性；可以换更贴近正文的种子词重新统计。
+                </div>
+              ) : null}
+              <div className="keyword-search-mining-table-wrap">
+                <table className="keyword-search-mining-table">
+                  <thead>
+                    <tr>
+                      <th>关键词</th>
+                      <th>判断</th>
+                      <th>命中书</th>
+                      <th>目标覆盖</th>
+                      <th>P(属性|词)</th>
+                      <th>提升度</th>
+                      <th>样例</th>
+                      <th>规则</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {miningResult.candidates.map((stat) => (
+                      <tr key={stat.keyword}>
+                        <td>
+                          <span className="keyword-search-token">
+                            {stat.keyword}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`keyword-search-mining-badge ${stat.role}`}
+                          >
+                            {MINING_ROLE_LABEL[stat.role] || stat.role}
+                          </span>
+                        </td>
+                        <td>{stat.books}</td>
+                        <td>{formatPercent(stat.coverage)}</td>
+                        <td>{formatPercent(stat.precision)}</td>
+                        <td>{stat.lift ? stat.lift.toFixed(2) : "0"}</td>
+                        <td
+                          className="keyword-search-mining-sample"
+                          title={stat.sample?.text || ""}
+                        >
+                          {stat.sample
+                            ? `${stat.sample.bookName}：${stat.sample.text.slice(
+                                0,
+                                38
+                              )}`
+                            : "—"}
+                        </td>
+                        <td>
+                          <div className="keyword-search-mining-row-actions">
+                            <button
+                              type="button"
+                              className={`keyword-search-btn small ${
+                                miningIncluded.includes(stat.keyword)
+                                  ? "primary"
+                                  : "ghost"
+                              }`}
+                              onClick={() =>
+                                handleToggleMiningInclude(stat.keyword)
+                              }
+                            >
+                              使用
+                            </button>
+                            <button
+                              type="button"
+                              className={`keyword-search-btn small ${
+                                miningBlocked.includes(stat.keyword)
+                                  ? "danger"
+                                  : "ghost"
+                              }`}
+                              onClick={() =>
+                                handleToggleMiningBlock(stat.keyword)
+                              }
+                            >
+                              屏蔽
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="keyword-search-mining-actions">
+                <div className="keyword-search-mining-selection">
+                  <span>使用：{miningIncluded.join(" ") || "未选"}</span>
+                  <span>屏蔽：{miningBlocked.join(" ") || "未选"}</span>
+                </div>
+                <div className="keyword-search-mining-action-buttons">
+                  {miningIncluded.length || miningBlocked.length ? (
+                    <button
+                      type="button"
+                      className="keyword-search-btn small ghost"
+                      onClick={() => {
+                        setMiningIncluded([]);
+                        setMiningBlocked([]);
+                      }}
+                    >
+                      清空选择
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    className={`keyword-search-token keyword-search-token-button${
-                      disabled ? " disabled" : ""
-                    }`}
-                    key={keyword}
-                    aria-pressed={!disabled}
-                    title={disabled ? "点击启用该关键词" : "点击停用该关键词"}
-                    disabled={searching}
-                    onClick={() => handleToggleKeyword(keyword)}
+                    className="keyword-search-btn small primary"
+                    onClick={() => void handleSearchWithMiningRules()}
+                    disabled={
+                      searching ||
+                      miningScanning ||
+                      (!miningIncluded.length && !miningResult.seeds.length)
+                    }
                   >
-                    {keyword}
+                    按已选词搜索
                   </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="keyword-search-literal-note">
-            每个关键词按输入原文固定字面匹配（不拆词、不改写）；多个关键词可同时检索并分别统计次数，结果优先按命中的关键词种类数排序，其次按总命中次数排序。
-          </div>
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
+      ) : null}
 
-        <div className="keyword-search-tabs">
-          <button
-            type="button"
-            className={`keyword-search-tab ${tab === "results" ? "active" : ""}`}
-            onClick={() => setTab("results")}
-          >
-            搜索结果
-          </button>
-          <button
-            type="button"
-            className={`keyword-search-tab ${tab === "saved" ? "active" : ""}`}
-            onClick={() => {
-              setTab("saved");
-              void refreshSavedSearches();
-            }}
-          >
-            已保存结果
-            <span className="keyword-search-tab-count">
-              {savedSearches.length}
-            </span>
-          </button>
-          <div className="keyword-search-tabs-spacer" />
-          <button
-            type="button"
-            className="keyword-search-link"
-            onClick={() => void handleClearIndex()}
-            disabled={clearingIndex || searching}
-            title="清除已缓存的书籍正文索引，下次搜索重新解析所有书籍"
-          >
-            {clearingIndex ? "清除中…" : "清除正文索引"}
-          </button>
-        </div>
-
-        <div
-          className="keyword-search-body"
-          ref={bodyRef}
-          onScroll={(event) => {
-            if (document.hidden) return;
-            if (variant === "page" || variant === "dialog" || variant === "reader") {
-              setScrollTop(event.currentTarget.scrollTop);
-              if (sessionTimerRef.current) {
-                window.clearTimeout(sessionTimerRef.current);
-              }
-              sessionTimerRef.current = window.setTimeout(persistSession, 250);
-            }
+      <div className="keyword-search-tabs">
+        <button
+          type="button"
+          className={`keyword-search-tab ${tab === "results" ? "active" : ""}`}
+          onClick={() => setTab("results")}
+        >
+          搜索结果
+        </button>
+        <button
+          type="button"
+          className={`keyword-search-tab ${tab === "saved" ? "active" : ""}`}
+          onClick={() => {
+            setTab("saved");
+            void refreshSavedSearches();
           }}
         >
-          {tab === "saved" ? (
-            <div className="keyword-search-saved-list">
-              {savedLoading && savedSearches.length === 0 ? (
-                <div className="keyword-search-empty">正在读取已保存结果…</div>
-              ) : savedSearches.length === 0 ? (
-                <div className="keyword-search-empty">
-                  <div className="keyword-search-empty-title">还没有保存的搜索结果</div>
-                  <div className="keyword-search-empty-desc">
-                    每次搜索都会自动保存结果和已扫描进度，可在这里直接回看，不需要重新搜索
+          已保存结果
+          <span className="keyword-search-tab-count">
+            {savedSearches.length}
+          </span>
+        </button>
+        <div className="keyword-search-tabs-spacer" />
+        <button
+          type="button"
+          className="keyword-search-link"
+          onClick={() => void handleClearIndex()}
+          disabled={clearingIndex || searching}
+          title="清除已缓存的书籍正文索引，下次搜索重新解析所有书籍"
+        >
+          {clearingIndex ? "清除中…" : "清除正文索引"}
+        </button>
+      </div>
+
+      <div
+        className="keyword-search-body"
+        ref={bodyRef}
+        onScroll={(event) => {
+          if (document.hidden) return;
+          if (
+            variant === "page" ||
+            variant === "dialog" ||
+            variant === "reader"
+          ) {
+            setScrollTop(event.currentTarget.scrollTop);
+            if (sessionTimerRef.current) {
+              window.clearTimeout(sessionTimerRef.current);
+            }
+            sessionTimerRef.current = window.setTimeout(persistSession, 250);
+          }
+        }}
+      >
+        {tab === "saved" ? (
+          <div className="keyword-search-saved-list">
+            {savedLoading && savedSearches.length === 0 ? (
+              <div className="keyword-search-empty">正在读取已保存结果…</div>
+            ) : savedSearches.length === 0 ? (
+              <div className="keyword-search-empty">
+                <div className="keyword-search-empty-title">
+                  还没有保存的搜索结果
+                </div>
+                <div className="keyword-search-empty-desc">
+                  每次搜索都会自动保存结果和已扫描进度，可在这里直接回看，不需要重新搜索
+                </div>
+              </div>
+            ) : (
+              savedSearches.map((item) => (
+                <div className="keyword-search-saved-item" key={item.id}>
+                  <div className="keyword-search-saved-main">
+                    <div className="keyword-search-saved-query">
+                      {item.keywords.map((keyword) => (
+                        <button
+                          type="button"
+                          className="keyword-search-token keyword-search-token-button"
+                          key={keyword}
+                          title="点击直接查看该关键词的已保存结果"
+                          disabled={searching}
+                          onClick={() => handleViewSavedKeyword(keyword)}
+                        >
+                          {keyword}
+                        </button>
+                      ))}
+                      {item.keywords.length > 1 && (
+                        <span className="keyword-search-mode-tag">
+                          {item.matchMode === "all" ? "全部命中" : "任意命中"}
+                        </span>
+                      )}
+                    </div>
+                    <div className="keyword-search-saved-meta">
+                      {formatTime(item.updatedAt ?? item.createdAt)} · 命中{" "}
+                      {item.stats.matchedBooks} 本 · 共 {item.stats.totalHits}{" "}
+                      次 · 扫描 {item.stats.scannedBooks}/
+                      {item.stats.totalBooks} 本
+                      {item.completed === false
+                        ? item.cancelled
+                          ? " · 已停止（保留已扫描结果）"
+                          : " · 未完成（已保留进度）"
+                        : ""}
+                    </div>
+                  </div>
+                  <div className="keyword-search-saved-actions">
+                    <button
+                      type="button"
+                      className="keyword-search-btn small primary"
+                      onClick={() => handleViewSaved(item)}
+                    >
+                      查看
+                    </button>
+                    <button
+                      type="button"
+                      className="keyword-search-btn small ghost"
+                      onClick={() => void handleDeleteSaved(item.id)}
+                    >
+                      删除
+                    </button>
                   </div>
                 </div>
-              ) : (
-                savedSearches.map((item) => (
-                  <div className="keyword-search-saved-item" key={item.id}>
-                    <div className="keyword-search-saved-main">
-                      <div className="keyword-search-saved-query">
-                        {item.keywords.map((keyword) => (
-                          <button
-                            type="button"
-                            className="keyword-search-token keyword-search-token-button"
-                            key={keyword}
-                            title="点击直接查看该关键词的已保存结果"
-                            disabled={searching}
-                            onClick={() => handleViewSavedKeyword(keyword)}
-                          >
-                            {keyword}
-                          </button>
-                        ))}
-                        {item.keywords.length > 1 && (
-                          <span className="keyword-search-mode-tag">
-                            {item.matchMode === "all" ? "全部命中" : "任意命中"}
-                          </span>
-                        )}
-                      </div>
-                      <div className="keyword-search-saved-meta">
-                        {formatTime(item.updatedAt ?? item.createdAt)} · 命中 {item.stats.matchedBooks} 本 ·
-                        共 {item.stats.totalHits} 次 · 扫描 {item.stats.scannedBooks}/
-                        {item.stats.totalBooks} 本
-                        {item.completed === false
-                          ? item.cancelled
-                            ? " · 已停止（保留已扫描结果）"
-                            : " · 未完成（已保留进度）"
-                          : ""}
-                      </div>
+              ))
+            )}
+          </div>
+        ) : (
+          <>
+            {searching && progress ? (
+              <div className="keyword-search-progress-card">
+                <div className="keyword-search-progress-head">
+                  <span>
+                    {progress.phase === "matching"
+                      ? "正在检索统一语料"
+                      : progress.phase === "done"
+                        ? "搜索完成"
+                        : "正在构建统一语料索引"}
+                    {progress.bookName ? `：${progress.bookName}` : ""}
+                  </span>
+                  <span>
+                    {progress.phase === "matching" && progress.bookName
+                      ? ""
+                      : `${progress.current} / ${progress.total} 本 · `}
+                    已命中 {progress.matchedBooks} 本 / {progress.totalHits} 次
+                  </span>
+                </div>
+                <div className="keyword-search-progress-track">
+                  <div
+                    className="keyword-search-progress-bar"
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+                <div className="keyword-search-progress-note">
+                  首次使用会解析书籍并构建统一的连续语料索引，之后所有书按同一份语料检索，速度只与文字总量有关；可随时点击“停止搜索”。
+                </div>
+              </div>
+            ) : null}
+
+            {displayResult ? (
+              <>
+                <div className="keyword-search-stats">
+                  <div className="keyword-search-stat-chips">
+                    <span className="keyword-search-stat-chip">
+                      扫描 {displayResult.stats.scannedBooks} /{" "}
+                      {displayResult.stats.totalBooks} 本
+                    </span>
+                    <span className="keyword-search-stat-chip accent">
+                      命中 {displayResult.stats.matchedBooks} 本
+                    </span>
+                    <span className="keyword-search-stat-chip">
+                      共 {displayResult.stats.totalHits} 次
+                    </span>
+                    {displayResult.stats.skippedBooks > 0 ? (
+                      <span
+                        className="keyword-search-stat-chip muted"
+                        title={`跳过的格式：${skippedDetail || "无本地正文"}`}
+                      >
+                        跳过 {displayResult.stats.skippedBooks} 本
+                      </span>
+                    ) : null}
+                    <span className="keyword-search-stat-chip subtle">
+                      {displayResult.matchMode === "all"
+                        ? "同时包含全部关键词"
+                        : "包含任意关键词"}
+                    </span>
+                  </div>
+                  <div className="keyword-search-result-actions">
+                    <div className="keyword-search-view-switch">
+                      <button
+                        type="button"
+                        className={resultView === "cards" ? "active" : ""}
+                        onClick={() => setResultView("cards")}
+                      >
+                        书籍卡片
+                      </button>
+                      <button
+                        type="button"
+                        className={resultView === "matrix" ? "active" : ""}
+                        onClick={() => setResultView("matrix")}
+                      >
+                        多维度列表
+                      </button>
                     </div>
-                    <div className="keyword-search-saved-actions">
+                    <button
+                      type="button"
+                      className="keyword-search-btn small ghost ai"
+                      onClick={() => void handleAISummary()}
+                      disabled={
+                        aiSummaryLoading || displayResult.results.length === 0
+                      }
+                    >
+                      {aiSummaryLoading ? "AI 总结中…" : "✦ AI 总结结果"}
+                    </button>
+                    {saving ? (
+                      <span className="keyword-search-auto-saved">
+                        正在自动保存…
+                      </span>
+                    ) : autoSaved ? (
+                      <span className="keyword-search-auto-saved">
+                        已自动保存
+                      </span>
+                    ) : (
                       <button
                         type="button"
                         className="keyword-search-btn small primary"
-                        onClick={() => handleViewSaved(item)}
+                        onClick={() => void handleSaveResult()}
                       >
-                        查看
+                        保存搜索结果
                       </button>
-                      <button
-                        type="button"
-                        className="keyword-search-btn small ghost"
-                        onClick={() => void handleDeleteSaved(item.id)}
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          ) : (
-            <>
-              {searching && progress ? (
-                <div className="keyword-search-progress-card">
-                  <div className="keyword-search-progress-head">
-                    <span>
-                      {progress.phase === "matching"
-                        ? "正在检索统一语料"
-                        : progress.phase === "done"
-                          ? "搜索完成"
-                          : "正在构建统一语料索引"}
-                      {progress.bookName ? `：${progress.bookName}` : ""}
-                    </span>
-                    <span>
-                      {progress.phase === "matching" && progress.bookName
-                        ? ""
-                        : `${progress.current} / ${progress.total} 本 · `}
-                      已命中 {progress.matchedBooks} 本 / {progress.totalHits} 次
-                    </span>
-                  </div>
-                  <div className="keyword-search-progress-track">
-                    <div
-                      className="keyword-search-progress-bar"
-                      style={{ width: `${percent}%` }}
-                    />
-                  </div>
-                  <div className="keyword-search-progress-note">
-                    首次使用会解析书籍并构建统一的连续语料索引，之后所有书按同一份语料检索，速度只与文字总量有关；可随时点击“停止搜索”。
+                    )}
                   </div>
                 </div>
-              ) : null}
 
-              {activeResult ? (
-                <>
-                  <div className="keyword-search-stats">
-                    <div className="keyword-search-stat-chips">
-                      <span className="keyword-search-stat-chip">
-                        扫描 {activeResult.stats.scannedBooks} /{" "}
-                        {activeResult.stats.totalBooks} 本
-                      </span>
-                      <span className="keyword-search-stat-chip accent">
-                        命中 {activeResult.stats.matchedBooks} 本
-                      </span>
-                      <span className="keyword-search-stat-chip">
-                        共 {activeResult.stats.totalHits} 次
-                      </span>
-                      {activeResult.stats.skippedBooks > 0 ? (
-                        <span
-                          className="keyword-search-stat-chip muted"
-                          title={`跳过的格式：${skippedDetail || "无本地正文"}`}
-                        >
-                          跳过 {activeResult.stats.skippedBooks} 本
-                        </span>
-                      ) : null}
-                      <span className="keyword-search-stat-chip subtle">
-                        {activeResult.matchMode === "all"
-                          ? "同时包含全部关键词"
-                          : "包含任意关键词"}
-                      </span>
-                    </div>
-                    <div className="keyword-search-result-actions">
-                      <div className="keyword-search-view-switch">
-                        <button
-                          type="button"
-                          className={resultView === "cards" ? "active" : ""}
-                          onClick={() => setResultView("cards")}
-                        >
-                          书籍卡片
-                        </button>
-                        <button
-                          type="button"
-                          className={resultView === "matrix" ? "active" : ""}
-                          onClick={() => setResultView("matrix")}
-                        >
-                          多维度列表
-                        </button>
-                      </div>
+                {aiSummary || aiSummaryLoading ? (
+                  <div className="keyword-search-ai-card">
+                    <div className="keyword-search-ai-head">
+                      <span>✦ AI 结果总结</span>
                       <button
                         type="button"
-                        className="keyword-search-btn small ghost ai"
-                        onClick={() => void handleAISummary()}
-                        disabled={aiSummaryLoading || activeResult.results.length === 0}
+                        className="keyword-search-link"
+                        onClick={() => setAiSummary("")}
+                        disabled={aiSummaryLoading}
                       >
-                        {aiSummaryLoading ? "AI 总结中…" : "✦ AI 总结结果"}
+                        收起
                       </button>
-                      {saving ? (
-                        <span className="keyword-search-auto-saved">
-                          正在自动保存…
-                        </span>
-                      ) : autoSaved ? (
-                        <span className="keyword-search-auto-saved">
-                          已自动保存
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="keyword-search-btn small primary"
-                          onClick={() => void handleSaveResult()}
-                        >
-                          保存搜索结果
-                        </button>
-                      )}
+                    </div>
+                    <div className="keyword-search-ai-text">
+                      {aiSummaryLoading
+                        ? "正在调用已配置的本地模型 / API 总结结果…"
+                        : aiSummary}
                     </div>
                   </div>
+                ) : null}
 
-                  {aiSummary || aiSummaryLoading ? (
-                    <div className="keyword-search-ai-card">
-                      <div className="keyword-search-ai-head">
-                        <span>✦ AI 结果总结</span>
-                        <button
-                          type="button"
-                          className="keyword-search-link"
-                          onClick={() => setAiSummary("")}
-                          disabled={aiSummaryLoading}
-                        >
-                          收起
-                        </button>
-                      </div>
-                      <div className="keyword-search-ai-text">
-                        {aiSummaryLoading ? "正在调用已配置的本地模型 / API 总结结果…" : aiSummary}
-                      </div>
+                {displayResult.results.length === 0 ? (
+                  <div className="keyword-search-empty">
+                    <div className="keyword-search-empty-title">
+                      没有找到包含这些关键词的书籍
                     </div>
-                  ) : null}
-
-                  {activeResult.results.length === 0 ? (
-                    <div className="keyword-search-empty">
-                      <div className="keyword-search-empty-title">
-                        没有找到包含这些关键词的书籍
-                      </div>
-                      <div className="keyword-search-empty-desc">
-                        已扫描 {activeResult.stats.scannedBooks} 本本地书籍正文
-                        {activeResult.stats.skippedBooks > 0
-                          ? `，另有 ${activeResult.stats.skippedBooks} 本因无本地正文或格式不支持被跳过`
-                          : ""}
-                        。可尝试切换为“包含任意关键词”，或减少关键词数量。
-                      </div>
+                    <div className="keyword-search-empty-desc">
+                      已扫描 {displayResult.stats.scannedBooks} 本本地书籍正文
+                      {displayResult.stats.skippedBooks > 0
+                        ? `，另有 ${displayResult.stats.skippedBooks} 本因无本地正文或格式不支持被跳过`
+                        : ""}
+                      。可尝试切换为“包含任意关键词”，或减少关键词数量。
                     </div>
-                  ) : resultView === "matrix" ? (
-                    <div className="keyword-search-matrix-wrap">
-                      <table className="keyword-search-matrix">
-                        <thead>
-                          <tr>
-                            <th>排名</th>
-                            <th>书名</th>
-                            <th>命中种类</th>
-                            {activeResult.keywords.map((keyword) => (
-                              <th key={keyword}>{keyword}</th>
-                            ))}
-                            <th>总命中</th>
-                            <th>操作</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {activeResult.results.map((hit, index) => (
-                            <tr key={hit.bookKey}>
-                              <td className="keyword-search-matrix-rank">{index + 1}</td>
-                              <td className="keyword-search-matrix-book" title={hit.bookName}>
-                                {hit.bookName}
-                                <span>{hit.author || hit.format}</span>
-                              </td>
-                              <td className="keyword-search-matrix-matched">
-                                {getMatchedKeywordCount(hit)}/{activeResult.keywords.length}
-                              </td>
-                              {activeResult.keywords.map((keyword) => {
-                                const count = hit.keywordHits[keyword] || 0;
-                                return (
-                                  <td
-                                    key={keyword}
-                                    className={count > 0 ? "hit" : "zero"}
-                                    title={
-                                      count > 0
-                                        ? "点击跳转到该关键词的原文位置"
-                                        : undefined
-                                    }
-                                    onClick={
-                                      count > 0
-                                        ? () =>
-                                            void handleOpenKeyword(
-                                              hit,
-                                              keyword,
-                                              activeResult.keywords
-                                            )
-                                        : undefined
-                                    }
-                                  >
-                                    {count}
-                                  </td>
-                                );
-                              })}
-                              <td className="keyword-search-matrix-total">
-                                {hit.totalHits}
-                              </td>
-                              <td>
-                                <button
-                                  type="button"
-                                  className="keyword-search-btn small ghost"
-                                  onClick={() => void handleOpenBook(hit)}
-                                >
-                                  打开
-                                </button>
-                              </td>
-                            </tr>
+                  </div>
+                ) : resultView === "matrix" ? (
+                  <div className="keyword-search-matrix-wrap">
+                    <table className="keyword-search-matrix">
+                      <thead>
+                        <tr>
+                          <th>排名</th>
+                          <th>书名</th>
+                          <th>命中种类</th>
+                          {displayResult.keywords.map((keyword) => (
+                            <th key={keyword}>{keyword}</th>
                           ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : (
-                    <div className="keyword-search-results">
-                      {activeResult.results.map((hit) => {
-                        const expanded = Boolean(expandedBooks[hit.bookKey]);
-                        const visibleSnippets = expanded
-                          ? hit.snippets
-                          : hit.snippets.slice(0, 3);
-                        return (
+                          <th>总命中</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displayResult.results.map((hit, index) => (
+                          <tr key={hit.bookKey}>
+                            <td className="keyword-search-matrix-rank">
+                              {index + 1}
+                            </td>
+                            <td
+                              className="keyword-search-matrix-book"
+                              title={hit.bookName}
+                            >
+                              {hit.bookName}
+                              <span>{hit.author || hit.format}</span>
+                            </td>
+                            <td className="keyword-search-matrix-matched">
+                              {getMatchedKeywordCount(hit)}/
+                              {displayResult.keywords.length}
+                            </td>
+                            {displayResult.keywords.map((keyword) => {
+                              const count = hit.keywordHits[keyword] || 0;
+                              return (
+                                <td
+                                  key={keyword}
+                                  className={count > 0 ? "hit" : "zero"}
+                                  title={
+                                    count > 0
+                                      ? "点击跳转到该关键词的原文位置"
+                                      : undefined
+                                  }
+                                  onClick={
+                                    count > 0
+                                      ? () =>
+                                          void handleOpenKeyword(
+                                            hit,
+                                            keyword,
+                                            displayResult.keywords
+                                          )
+                                      : undefined
+                                  }
+                                >
+                                  {count}
+                                </td>
+                              );
+                            })}
+                            <td className="keyword-search-matrix-total">
+                              {hit.totalHits}
+                            </td>
+                            <td>
+                              <button
+                                type="button"
+                                className="keyword-search-btn small ghost"
+                                onClick={() => void handleOpenBook(hit)}
+                              >
+                                打开
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="keyword-search-results">
+                    {displayResult.results.map((hit) => {
+                      const expanded = Boolean(expandedBooks[hit.bookKey]);
+                      const visibleSnippets = expanded
+                        ? hit.snippets
+                        : hit.snippets.slice(0, 3);
+                      return (
                         <div className="keyword-search-book" key={hit.bookKey}>
                           <div className="keyword-search-book-cover">
                             {(hit.bookName || "书").slice(0, 1)}
@@ -1322,7 +1754,9 @@ const KeywordSearchDialog = ({
                               </div>
                               <div className="keyword-search-book-head-right">
                                 <span className="keyword-search-hit-badge">
-                                  命中 {getMatchedKeywordCount(hit)}/{activeResult.keywords.length} 种 · 共 {hit.totalHits} 次
+                                  命中 {getMatchedKeywordCount(hit)}/
+                                  {displayResult.keywords.length} 种 · 共{" "}
+                                  {hit.totalHits} 次
                                 </span>
                                 <button
                                   type="button"
@@ -1352,7 +1786,7 @@ const KeywordSearchDialog = ({
                                             void handleOpenKeyword(
                                               hit,
                                               keyword,
-                                              activeResult.keywords
+                                              displayResult.keywords
                                             )
                                         : undefined
                                     }
@@ -1383,7 +1817,7 @@ const KeywordSearchDialog = ({
                                           hit,
                                           snippet,
                                           index,
-                                          activeResult.keywords
+                                          displayResult.keywords
                                         )
                                       }
                                       onKeyDown={(event) => {
@@ -1396,7 +1830,7 @@ const KeywordSearchDialog = ({
                                             hit,
                                             snippet,
                                             index,
-                                            activeResult.keywords
+                                            displayResult.keywords
                                           );
                                         }
                                       }}
@@ -1407,18 +1841,23 @@ const KeywordSearchDialog = ({
                                       <div className="keyword-search-snippet-text">
                                         {renderHighlighted(
                                           snippet.text,
-                                          activeResult.keywords
+                                          displayResult.keywords
                                         )}
                                       </div>
                                     </div>
                                   );
                                 })}
-                                {hit.totalHits > 3 || hit.snippets.length > 3 ? (
+                                {hit.totalHits > 3 ||
+                                hit.snippets.length > 3 ? (
                                   <button
                                     type="button"
                                     className="keyword-search-more-btn"
-                                    disabled={snippetLoadingBook === hit.bookKey}
-                                    onClick={() => void handleToggleSnippets(hit)}
+                                    disabled={
+                                      snippetLoadingBook === hit.bookKey
+                                    }
+                                    onClick={() =>
+                                      void handleToggleSnippets(hit)
+                                    }
                                   >
                                     {snippetLoadingBook === hit.bookKey
                                       ? "正在加载全部命中片段…"
@@ -1431,35 +1870,39 @@ const KeywordSearchDialog = ({
                             ) : null}
                           </div>
                         </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              ) : searching ? null : (
-                <div className="keyword-search-empty">
-                  <div className="keyword-search-empty-title">
-                    一键搜索书架里所有书籍的正文关键词
+                      );
+                    })}
                   </div>
-                  <div className="keyword-search-empty-desc">
-                    输入单个或多个关键词，查看命中哪些书、命中几次以及上下文片段；支持保存结果与 AI
-                    提取关键词 / 总结结果。
-                  </div>
-                  <div className="keyword-search-tips">
-                    <span>• 多个关键词用空格分隔</span>
-                    <span>• 默认要求同时命中全部关键词，可切换任意命中</span>
-                    <span>• 支持 TXT / EPUB / MOBI / AZW3 / DOCX / MD / HTML / PDF 文字层</span>
-                  </div>
+                )}
+              </>
+            ) : searching ? null : (
+              <div className="keyword-search-empty">
+                <div className="keyword-search-empty-title">
+                  一键搜索书架里所有书籍的正文关键词
                 </div>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="keyword-search-footer">
-          网络书、漫画、扫描版 PDF 等没有本地正文的书籍会在搜索时跳过并计入统计；文件夹批量导入沿用原导入弹窗。
-        </div>
+                <div className="keyword-search-empty-desc">
+                  输入单个或多个关键词，查看命中哪些书、命中几次以及上下文片段；支持保存结果与
+                  AI 提取关键词 / 总结结果。
+                </div>
+                <div className="keyword-search-tips">
+                  <span>• 多个关键词用空格分隔</span>
+                  <span>• 默认要求同时命中全部关键词，可切换任意命中</span>
+                  <span>
+                    • 支持 TXT / EPUB / MOBI / AZW3 / DOCX / MD / HTML / PDF
+                    文字层
+                  </span>
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
+
+      <div className="keyword-search-footer">
+        网络书、漫画、扫描版 PDF
+        等没有本地正文的书籍会在搜索时跳过并计入统计；文件夹批量导入沿用原导入弹窗。
+      </div>
+    </div>
   );
   if (!isDialog) {
     return content;

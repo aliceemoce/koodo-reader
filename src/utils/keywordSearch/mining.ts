@@ -1,0 +1,609 @@
+import { requestAICompletion } from "../request/aiCompletion";
+import { getSearchAIModel } from "./ai";
+import { KeywordSearchBook } from "./types";
+
+export interface KeywordPlan {
+  seeds: string[];
+  candidates: string[];
+}
+
+export type KeywordCandidateRole =
+  "seed" | "attribute" | "suggested" | "weak" | "noise";
+
+export interface KeywordCandidateStat {
+  keyword: string;
+  role: KeywordCandidateRole;
+  books: number;
+  hits: number;
+  targetBooks: number;
+  coverage: number;
+  precision: number;
+  lift: number;
+  sample?: {
+    bookKey: string;
+    bookName: string;
+    text: string;
+  };
+}
+
+export interface KeywordMiningResult {
+  requirement: string;
+  seeds: string[];
+  candidates: KeywordCandidateStat[];
+  scannedBooks: number;
+  totalBooks: number;
+  skippedBooks: number;
+  positiveBooks: number;
+  baseRate: number;
+  hitBookKeys: Record<string, string[]>;
+  updatedAt: number;
+}
+
+export interface KeywordMiningProgress {
+  current: number;
+  total: number;
+}
+
+interface WorkerBookResult {
+  bookKey: string;
+  hits: Record<string, number>;
+}
+
+interface WorkerSample {
+  bookKey: string;
+  keyword: string;
+  text: string;
+}
+
+const cleanKeyword = (value: unknown): string =>
+  String(value || "")
+    .replace(/^[\s"'“”‘’`*•\-\d.、)）(（\[\]【】]+/, "")
+    .replace(/[\s"'“”‘’`,，。；;：:、)）(（\[\]【】]+$/, "")
+    .trim();
+
+const splitKeywordList = (value: unknown): string[] => {
+  const raw = Array.isArray(value) ? value : [value];
+  const out: string[] = [];
+  raw.forEach((item) => {
+    String(item || "")
+      .split(/[\s,，、;；\n]+/u)
+      .map(cleanKeyword)
+      .filter((item) => item.length >= 1 && item.length <= 12)
+      .forEach((item) => out.push(item));
+  });
+  return out;
+};
+
+const uniqueKeywords = (items: string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const keyword = cleanKeyword(item);
+    if (!keyword) continue;
+    const key = keyword.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(keyword);
+  }
+  return result;
+};
+
+export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
+  const cleaned = String(response || "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/```(?:json)?/gi, "")
+    .trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1));
+      const seeds = uniqueKeywords(splitKeywordList(parsed.seeds)).slice(0, 4);
+      const seedKeys = new Set(seeds.map((item) => item.toLocaleLowerCase()));
+      const candidates = uniqueKeywords(splitKeywordList(parsed.candidates))
+        .filter((item) => !seedKeys.has(item.toLocaleLowerCase()))
+        .slice(0, 18);
+      if (seeds.length || candidates.length) {
+        return {
+          seeds: seeds.length ? seeds : candidates.slice(0, 2),
+          candidates,
+        };
+      }
+    } catch (error) {
+      // 回退到按行解析
+    }
+  }
+  const all = uniqueKeywords(splitKeywordList(cleaned));
+  const seeds = all.slice(0, 2);
+  const candidates = all.slice(2, 20);
+  return { seeds, candidates };
+};
+
+export const buildFallbackKeywordPlan = (requirement: string): KeywordPlan => {
+  const text = String(requirement || "").trim();
+  const keywords = uniqueKeywords(
+    text
+      .split(
+        /[\s,，。；;、!?！？]+|关于|描写|情节|主角|有|和|与|找|的|书|小说/u
+      )
+      .map(cleanKeyword)
+      .filter((item) => item.length >= 1 && item.length <= 12)
+      .filter(
+        (item) => !/^[的了和与及或是有在把被对为以之其这那]+$/u.test(item)
+      )
+  ).slice(0, 8);
+  return {
+    seeds: keywords.slice(0, 4),
+    candidates: keywords.slice(4),
+  };
+};
+
+export const hasKeywordMiningAIModel = (): boolean =>
+  Boolean(getSearchAIModel());
+
+export const analyzeKeywordRequirementWithAI = async (
+  requirement: string
+): Promise<KeywordPlan> => {
+  const model = getSearchAIModel();
+  if (!model) {
+    throw new Error("请先在 设置 → AI 服务 中配置本地模型或 API Key");
+  }
+  const input = String(requirement || "").trim();
+  if (!input) {
+    throw new Error("请先输入想找的书或属性描述");
+  }
+  const prompt = `你是电子书全文检索策略助手。用户想在书库中找符合某种需求的书。请提出用于“正文固定字面包含匹配”的关键词，以及用于验证哪些词能代表目标属性的候选词。
+只输出 JSON，不要解释、不要 markdown：
+{"seeds":["1到4个最能代表核心需求的种子词"],"candidates":["8到18个候选属性词"]}
+要求：
+- 每个词都必须是书籍正文可能连续出现的字面片段，长度 1 到 8 个字；
+- seeds 用来圈定目标书，例如核心情节、属性、身份、物品或称呼；
+- candidates 包括同义词、别名、常见称呼、相关动作、相关物品或相关属性表达；
+- 不要输出“一个”“但是”“然后”这类泛词，不要输出句子；
+- candidates 不要重复 seeds。
+用户需求：${input}`;
+  const response = await requestAICompletion(model, prompt, {
+    forceDisableThinking: true,
+  });
+  const plan = parseAIKeywordPlanResponse(response);
+  if (!plan.seeds.length && !plan.candidates.length) {
+    throw new Error("AI 未返回可用关键词，请换个描述再试");
+  }
+  return plan;
+};
+
+interface BookTextIndexRecord {
+  compressedChapters?: Uint8Array | ArrayBuffer;
+}
+
+const openBookTextIndexKeys = async (): Promise<string[]> => {
+  if (typeof indexedDB === "undefined") return [];
+  return await new Promise<string[]>((resolve, reject) => {
+    const request = indexedDB.open("koodo-reader-keyword-search");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        const tx = db.transaction("book_text_index", "readonly");
+        const store = tx.objectStore("book_text_index");
+        const keyRequest = store.getAllKeys();
+        keyRequest.onerror = () => reject(keyRequest.error);
+        keyRequest.onsuccess = () => {
+          resolve(
+            (keyRequest.result || []).map((key) => String(key)).filter(Boolean)
+          );
+          db.close();
+        };
+      } catch (error) {
+        db.close();
+        reject(error);
+      }
+    };
+  });
+};
+
+const WORKER_SOURCE = `
+let cancelled = false;
+self.onmessage = async (event) => {
+  const data = event && event.data;
+  if (data && data.type === "cancel") {
+    cancelled = true;
+    return;
+  }
+  if (!data || !Array.isArray(data.keys)) return;
+  const keys = data.keys;
+  const keywords = Array.isArray(data.keywords) ? data.keywords : [];
+  const hasLatin = keywords.some((keyword) => /[A-Za-z\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF]/.test(keyword));
+  const results = [];
+  const samples = [];
+  const sampleCounts = {};
+  let scanned = 0;
+  try {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("koodo-reader-keyword-search");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    const store = db.transaction("book_text_index", "readonly").objectStore("book_text_index");
+    for (let i = 0; i < keys.length; i += 1) {
+      if (cancelled) break;
+      const key = keys[i];
+      try {
+        const record = await new Promise((resolve) => {
+          const request = store.get(key);
+          request.onsuccess = () => resolve(request.result || null);
+          request.onerror = () => resolve(null);
+        });
+        if (record && record.compressedChapters) {
+          let chapters = null;
+          try {
+            const compressed = record.compressedChapters instanceof Uint8Array
+              ? record.compressedChapters
+              : new Uint8Array(record.compressedChapters);
+            const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate"));
+            const buffer = await new Response(stream).arrayBuffer();
+            const parsed = JSON.parse(new TextDecoder().decode(buffer));
+            if (Array.isArray(parsed)) chapters = parsed;
+          } catch (error) {
+            chapters = null;
+          }
+          if (chapters && chapters.length) {
+            const text = chapters.map((chapter) => (chapter && chapter.text) || "").join("\\n");
+            if (text) {
+              scanned += 1;
+              const haystack = hasLatin ? text.toLocaleLowerCase() : text;
+              const hits = {};
+              for (const keyword of keywords) {
+                if (!keyword) continue;
+                const needle = hasLatin ? keyword.toLocaleLowerCase() : keyword;
+                let index = haystack.indexOf(needle);
+                if (index === -1) continue;
+                const first = index;
+                let count = 0;
+                while (index !== -1) {
+                  count += 1;
+                  index = haystack.indexOf(needle, index + needle.length);
+                }
+                if (count > 0) {
+                  hits[keyword] = count;
+                  const sampleCount = sampleCounts[keyword] || 0;
+                  if (sampleCount < 2) {
+                    const start = Math.max(0, first - 42);
+                    const end = Math.min(text.length, first + needle.length + 66);
+                    const snippet = text.slice(start, end).replace(/\\s+/g, " ").trim();
+                    if (snippet) {
+                      samples.push({
+                        bookKey: key,
+                        keyword,
+                        text: (start > 0 ? "…" : "") + snippet + (end < text.length ? "…" : ""),
+                      });
+                      sampleCounts[keyword] = sampleCount + 1;
+                    }
+                  }
+                }
+              }
+              if (Object.keys(hits).length) {
+                results.push({ bookKey: key, hits });
+              }
+            }
+          }
+        }
+      } catch (error) {
+        // 单本书读取失败不影响整库统计
+      }
+      if (i % 15 === 0 || i === keys.length - 1) {
+        self.postMessage({ type: "progress", processed: i + 1, total: keys.length });
+      }
+    }
+    try { db.close(); } catch (error) {}
+    self.postMessage({ type: "done", cancelled, results, samples, scanned });
+  } catch (error) {
+    self.postMessage({ type: "error", message: String((error && error.message) || error) });
+  }
+};
+`;
+
+interface RawScanResult {
+  results: WorkerBookResult[];
+  samples: WorkerSample[];
+  scannedBooks: number;
+}
+
+const scanBookTextIndex = async (options: {
+  keys: string[];
+  keywords: string[];
+  onProgress?: (progress: KeywordMiningProgress) => void;
+  shouldCancel?: () => boolean;
+}): Promise<RawScanResult> => {
+  const { keys, keywords, onProgress, shouldCancel } = options;
+  if (!keys.length) {
+    return { results: [], samples: [], scannedBooks: 0 };
+  }
+  const cpu =
+    (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4;
+  const workerCount = Math.max(
+    1,
+    Math.min(8, Math.min(cpu - 1 || 2, Math.ceil(keys.length / 80)))
+  );
+  const chunkSize = Math.ceil(keys.length / workerCount);
+  const slices: string[][] = [];
+  for (let i = 0; i < workerCount; i += 1) {
+    const slice = keys.slice(i * chunkSize, (i + 1) * chunkSize);
+    if (slice.length) slices.push(slice);
+  }
+  const workerUrl = URL.createObjectURL(
+    new Blob([WORKER_SOURCE], { type: "text/javascript" })
+  );
+  const workers: Worker[] = [];
+  const perWorkerProcessed = new Map<Worker, number>();
+  let totalProcessed = 0;
+  let cancelSent = false;
+  const cancelTimer = window.setInterval(() => {
+    if (!cancelSent && shouldCancel?.()) {
+      cancelSent = true;
+      workers.forEach((worker) => {
+        try {
+          worker.postMessage({ type: "cancel" });
+        } catch (error) {}
+      });
+    }
+  }, 300);
+
+  try {
+    const results = await Promise.all(
+      slices.map(
+        (slice) =>
+          new Promise<RawScanResult>((resolve, reject) => {
+            const worker = new Worker(workerUrl);
+            workers.push(worker);
+            const finish = (value: RawScanResult) => {
+              try {
+                worker.terminate();
+              } catch (error) {}
+              resolve(value);
+            };
+            worker.onmessage = (event) => {
+              const message = event.data;
+              if (!message) return;
+              if (message.type === "progress") {
+                const previous = perWorkerProcessed.get(worker) || 0;
+                const processed = Number(message.processed) || 0;
+                totalProcessed += Math.max(0, processed - previous);
+                perWorkerProcessed.set(worker, processed);
+                onProgress?.({
+                  current: Math.min(keys.length, totalProcessed),
+                  total: keys.length,
+                });
+                return;
+              }
+              if (message.type === "done") {
+                finish({
+                  results: Array.isArray(message.results)
+                    ? message.results
+                    : [],
+                  samples: Array.isArray(message.samples)
+                    ? message.samples
+                    : [],
+                  scannedBooks: Number(message.scanned) || 0,
+                });
+                return;
+              }
+              if (message.type === "error") {
+                try {
+                  worker.terminate();
+                } catch (error) {}
+                reject(
+                  new Error(String(message.message || "扫描正文索引失败"))
+                );
+              }
+            };
+            worker.onerror = (error) => {
+              try {
+                worker.terminate();
+              } catch (inner) {}
+              reject(new Error(error.message || "扫描正文索引失败"));
+            };
+            worker.postMessage({ keys: slice, keywords });
+          })
+      )
+    );
+    const merged: RawScanResult = {
+      results: [],
+      samples: [],
+      scannedBooks: 0,
+    };
+    results.forEach((item) => {
+      merged.results.push(...item.results);
+      merged.samples.push(...item.samples);
+      merged.scannedBooks += item.scannedBooks;
+    });
+    if (cancelSent || shouldCancel?.()) {
+      throw new Error("已停止统计");
+    }
+    return merged;
+  } finally {
+    window.clearInterval(cancelTimer);
+    workers.forEach((worker) => {
+      try {
+        worker.terminate();
+      } catch (error) {}
+    });
+    URL.revokeObjectURL(workerUrl);
+  }
+};
+
+export interface ComputeKeywordStatsInput {
+  requirement: string;
+  seeds: string[];
+  candidates: string[];
+  books: KeywordSearchBook[];
+  totalBooks: number;
+  scannedBooks: number;
+  bookResults: WorkerBookResult[];
+  samples: WorkerSample[];
+}
+
+const ROLE_ORDER: Record<KeywordCandidateRole, number> = {
+  seed: 0,
+  attribute: 1,
+  suggested: 2,
+  weak: 3,
+  noise: 4,
+};
+
+export const computeKeywordMiningStats = (
+  input: ComputeKeywordStatsInput
+): KeywordMiningResult => {
+  const seeds = uniqueKeywords(input.seeds);
+  const seedKeys = new Set(seeds.map((keyword) => keyword.toLocaleLowerCase()));
+  const candidates = uniqueKeywords(input.candidates).filter(
+    (keyword) => !seedKeys.has(keyword.toLocaleLowerCase())
+  );
+  const keywords = [...seeds, ...candidates];
+  const keywordSet = new Set(keywords);
+  const bookNameMap = new Map(input.books.map((book) => [book.key, book.name]));
+
+  const hitBookKeys: Record<string, string[]> = {};
+  const hitsByKeyword: Record<string, number> = {};
+  const booksByKeyword: Record<string, number> = {};
+  keywords.forEach((keyword) => {
+    hitBookKeys[keyword] = [];
+    hitsByKeyword[keyword] = 0;
+    booksByKeyword[keyword] = 0;
+  });
+
+  const positiveBookKeys = new Set<string>();
+  input.bookResults.forEach((item) => {
+    if (!item || !item.bookKey || !item.hits) return;
+    const entries = Object.entries(item.hits).filter(
+      ([keyword, count]) => keywordSet.has(keyword) && Number(count) > 0
+    );
+    let isPositive = false;
+    entries.forEach(([keyword, count]) => {
+      hitBookKeys[keyword].push(item.bookKey);
+      booksByKeyword[keyword] += 1;
+      hitsByKeyword[keyword] += Number(count) || 0;
+      if (seedKeys.has(keyword.toLocaleLowerCase())) isPositive = true;
+    });
+    if (isPositive) positiveBookKeys.add(item.bookKey);
+  });
+
+  const scannedBooks = Math.max(0, input.scannedBooks);
+  const totalBooks = Math.max(input.totalBooks, scannedBooks);
+  const positiveBooks = positiveBookKeys.size;
+  const baseRate = scannedBooks > 0 ? positiveBooks / scannedBooks : 0;
+
+  const sampleMap = new Map<string, WorkerSample>();
+  input.samples.forEach((sample) => {
+    if (!sample || !keywordSet.has(sample.keyword)) return;
+    if (!sampleMap.has(sample.keyword)) sampleMap.set(sample.keyword, sample);
+  });
+
+  const stats: KeywordCandidateStat[] = keywords.map((keyword) => {
+    const bookKeys = hitBookKeys[keyword] || [];
+    const books = booksByKeyword[keyword] || 0;
+    const hits = hitsByKeyword[keyword] || 0;
+    const targetBooks = bookKeys.filter((key) =>
+      positiveBookKeys.has(key)
+    ).length;
+    const coverage = positiveBooks > 0 ? targetBooks / positiveBooks : 0;
+    const precision = books > 0 ? targetBooks / books : 0;
+    const lift = baseRate > 0 ? precision / baseRate : 0;
+    let role: KeywordCandidateRole = "weak";
+    if (seedKeys.has(keyword.toLocaleLowerCase())) {
+      role = "seed";
+    } else if (
+      books >= 3 &&
+      targetBooks >= 3 &&
+      precision >= 0.8 &&
+      lift >= 1.5
+    ) {
+      role = "attribute";
+    } else if (books >= 2 && targetBooks >= 2 && lift >= 1.3) {
+      role = "suggested";
+    } else if (
+      books >= Math.max(10, Math.round(scannedBooks * 0.2)) &&
+      lift < 1.15
+    ) {
+      role = "noise";
+    }
+    const sample = sampleMap.get(keyword);
+    return {
+      keyword,
+      role,
+      books,
+      hits,
+      targetBooks,
+      coverage,
+      precision,
+      lift,
+      sample: sample
+        ? {
+            bookKey: sample.bookKey,
+            bookName: bookNameMap.get(sample.bookKey) || sample.bookKey,
+            text: sample.text,
+          }
+        : undefined,
+    };
+  });
+
+  stats.sort((a, b) => {
+    const roleDiff = ROLE_ORDER[a.role] - ROLE_ORDER[b.role];
+    if (roleDiff !== 0) return roleDiff;
+    if (b.lift !== a.lift) return b.lift - a.lift;
+    if (b.targetBooks !== a.targetBooks) return b.targetBooks - a.targetBooks;
+    return b.books - a.books;
+  });
+
+  return {
+    requirement: input.requirement,
+    seeds,
+    candidates: stats,
+    scannedBooks,
+    totalBooks,
+    skippedBooks: Math.max(0, totalBooks - scannedBooks),
+    positiveBooks,
+    baseRate,
+    hitBookKeys,
+    updatedAt: Date.now(),
+  };
+};
+
+export const buildKeywordMiningResult = async (options: {
+  books: KeywordSearchBook[];
+  requirement: string;
+  plan: KeywordPlan;
+  onProgress?: (progress: KeywordMiningProgress) => void;
+  shouldCancel?: () => boolean;
+}): Promise<KeywordMiningResult> => {
+  const { books, requirement, plan, onProgress, shouldCancel } = options;
+  const seeds = uniqueKeywords(plan.seeds).slice(0, 4);
+  const seedKeys = new Set(seeds.map((keyword) => keyword.toLocaleLowerCase()));
+  const candidates = uniqueKeywords(plan.candidates)
+    .filter((keyword) => !seedKeys.has(keyword.toLocaleLowerCase()))
+    .slice(0, 18);
+  const keywords = [...seeds, ...candidates];
+  if (!keywords.length) {
+    throw new Error("没有可用于统计的关键词");
+  }
+  const keys = await openBookTextIndexKeys();
+  if (!keys.length) {
+    throw new Error("还没有可统计的正文索引，请先执行一次全书搜索建立索引");
+  }
+  const scan = await scanBookTextIndex({
+    keys,
+    keywords,
+    onProgress,
+    shouldCancel,
+  });
+  return computeKeywordMiningStats({
+    requirement,
+    seeds,
+    candidates,
+    books,
+    totalBooks: books.length,
+    scannedBooks: scan.scannedBooks,
+    bookResults: scan.results,
+    samples: scan.samples,
+  });
+};

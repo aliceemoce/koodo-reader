@@ -122,6 +122,7 @@ const KeywordSearchDialog = ({
   const [savedSearches, setSavedSearches] = useState<SavedKeywordSearch[]>([]);
   const [savedLoading, setSavedLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [autoSaved, setAutoSaved] = useState(false);
   const [aiKeywordLoading, setAiKeywordLoading] = useState(false);
   const [aiSummaryLoading, setAiSummaryLoading] = useState(false);
   const [clearingIndex, setClearingIndex] = useState(false);
@@ -310,6 +311,7 @@ const KeywordSearchDialog = ({
     }
     resetForNewSearch();
     setExpandedBooks({});
+    setAutoSaved(false);
     setProgress(null);
     setSearching(true);
     setStopping(false);
@@ -339,18 +341,19 @@ const KeywordSearchDialog = ({
       };
       setActiveResult(payload);
       setSaving(true);
-      let autoSaved = false;
+      let autoSavedNow = false;
       try {
         await saveKeywordSearch(payload);
         await refreshSavedSearches();
-        autoSaved = true;
+        setAutoSaved(true);
+        autoSavedNow = true;
       } catch (saveError) {
         console.error("自动保存搜索结果失败:", saveError);
         toast.error("自动保存搜索结果失败");
       } finally {
         setSaving(false);
       }
-      const savedSuffix = autoSaved ? "，已自动保存" : "";
+      const savedSuffix = autoSavedNow ? "，已自动保存" : "";
       if (result.cancelled) {
         toast(
           `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本${savedSuffix}`
@@ -407,6 +410,22 @@ const KeywordSearchDialog = ({
     }
   };
 
+  const handleSaveResult = async () => {
+    if (!activeResult || saving) return;
+    setSaving(true);
+    try {
+      await saveKeywordSearch(activeResult);
+      await refreshSavedSearches();
+      setAutoSaved(true);
+      toast.success("搜索结果已保存");
+    } catch (error) {
+      console.error("保存搜索结果失败:", error);
+      toast.error("保存搜索结果失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeleteSaved = async (id: string) => {
     try {
       await deleteSavedKeywordSearch(id);
@@ -432,6 +451,7 @@ const KeywordSearchDialog = ({
     setAiSummary("");
     setScrollTop(0);
     setProgress(null);
+    setAutoSaved(true);
     setTab("results");
   };
 
@@ -965,9 +985,23 @@ const KeywordSearchDialog = ({
                       >
                         {aiSummaryLoading ? "AI 总结中…" : "✦ AI 总结结果"}
                       </button>
-                      <span className="keyword-search-auto-saved">
-                        {saving ? "正在自动保存…" : "已自动保存"}
-                      </span>
+                      {saving ? (
+                        <span className="keyword-search-auto-saved">
+                          正在自动保存…
+                        </span>
+                      ) : autoSaved ? (
+                        <span className="keyword-search-auto-saved">
+                          已自动保存
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="keyword-search-btn small primary"
+                          onClick={() => void handleSaveResult()}
+                        >
+                          保存搜索结果
+                        </button>
+                      )}
                     </div>
                   </div>
 

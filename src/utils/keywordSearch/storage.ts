@@ -3,6 +3,10 @@ import {
   KeywordSearchResultPayload,
   SavedKeywordSearch,
 } from "./types";
+import {
+  areKeywordQueriesRelated,
+  findRelatedSavedSearch,
+} from "./identity";
 
 const MAX_SAVED_SEARCHES = 50;
 
@@ -53,6 +57,12 @@ export const loadKeywordSearchSession = async (): Promise<
   }
 };
 
+export {
+  areKeywordQueriesRelated,
+  findRelatedSavedSearch,
+  normalizeKeywordSet,
+} from "./identity";
+
 export const listSavedKeywordSearches = async (): Promise<
   SavedKeywordSearch[]
 > => {
@@ -60,9 +70,34 @@ export const listSavedKeywordSearches = async (): Promise<
   const records = await Promise.all(
     keys.map((key) => savedStore.getItem<SavedKeywordSearch>(key))
   );
-  return records
+  const sorted = records
     .filter((item): item is SavedKeywordSearch => Boolean(item?.id))
-    .sort((a, b) => b.createdAt - a.createdAt);
+    .sort(
+      (a, b) =>
+        (b.updatedAt ?? b.createdAt ?? 0) -
+        (a.updatedAt ?? a.createdAt ?? 0)
+    );
+  const kept: SavedKeywordSearch[] = [];
+  const removedIds: string[] = [];
+  for (const item of sorted) {
+    if (
+      kept.some((existing) =>
+        areKeywordQueriesRelated(existing.keywords, item.keywords)
+      )
+    ) {
+      removedIds.push(item.id);
+    } else {
+      kept.push(item);
+    }
+  }
+  if (removedIds.length) {
+    try {
+      await Promise.all(removedIds.map((id) => savedStore.removeItem(id)));
+    } catch (error) {
+      console.warn("归并重叠搜索记录失败:", error);
+    }
+  }
+  return kept;
 };
 
 export interface SaveKeywordSearchMeta {
@@ -78,12 +113,34 @@ export const saveKeywordSearch = async (
   meta: SaveKeywordSearchMeta = {}
 ): Promise<SavedKeywordSearch> => {
   const now = Date.now();
+  let targetId = meta.id;
+  let targetCreatedAt = meta.createdAt;
+  if (!targetId) {
+    try {
+      const existing = await listSavedKeywordSearches();
+      const related = findRelatedSavedSearch(payload.keywords || [], existing);
+      if (related) {
+        targetId = related.id;
+        targetCreatedAt = related.createdAt;
+        const others = existing.filter(
+          (item) =>
+            item.id !== related.id &&
+            areKeywordQueriesRelated(item.keywords, payload.keywords || [])
+        );
+        await Promise.all(
+          others.map((item) => savedStore.removeItem(item.id))
+        );
+      }
+    } catch (error) {
+      console.warn("查找可归并的搜索记录失败:", error);
+    }
+  }
   const record: SavedKeywordSearch = {
     ...payload,
     id:
-      meta.id ||
+      targetId ||
       `kws-${now}-${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: meta.createdAt ?? now,
+    createdAt: targetCreatedAt ?? now,
     updatedAt: meta.updatedAt ?? now,
     completed: meta.completed ?? true,
     cancelled: meta.cancelled ?? false,

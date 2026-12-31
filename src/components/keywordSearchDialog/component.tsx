@@ -24,11 +24,14 @@ import {
   getIndexedBookChapters,
 } from "../../utils/keywordSearch/extract";
 import {
+  areKeywordQueriesRelated,
   deleteSavedKeywordSearch,
+  findRelatedSavedSearch,
   listSavedKeywordSearches,
   saveKeywordSearch,
   saveKeywordSearchSession,
 } from "../../utils/keywordSearch/storage";
+import { clearUnifiedCorpus } from "../../utils/keywordSearch/corpus";
 import {
   extractKeywordsWithAI,
   summarizeSearchResultsWithAI,
@@ -321,6 +324,36 @@ const KeywordSearchDialog = ({
         console.error("保留上一次搜索结果失败:", error);
       }
     }
+    let recordId = `kws-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    let createdAt = Date.now();
+    try {
+      const existingSaved = await listSavedKeywordSearches();
+      const related = findRelatedSavedSearch(keywords, existingSaved);
+      if (related) {
+        recordId = related.id;
+        createdAt = related.createdAt;
+      }
+      const duplicateIds = existingSaved
+        .filter(
+          (item) =>
+            item.id !== recordId &&
+            areKeywordQueriesRelated(item.keywords, keywords)
+        )
+        .map((item) => item.id);
+      if (duplicateIds.length) {
+        await Promise.all(
+          duplicateIds.map((id) => deleteSavedKeywordSearch(id))
+        );
+        setSavedSearches((prev) =>
+          prev.filter((item) => !duplicateIds.includes(item.id))
+        );
+      }
+    } catch (error) {
+      console.warn("归并相关搜索记录失败:", error);
+    }
+
     resetForNewSearch();
     setExpandedBooks({});
     setAutoSaved(false);
@@ -328,11 +361,6 @@ const KeywordSearchDialog = ({
     setSearching(true);
     setStopping(false);
     cancelRef.current = false;
-
-    const recordId = `kws-${Date.now()}-${Math.random()
-      .toString(36)
-      .slice(2, 8)}`;
-    const createdAt = Date.now();
     let latestSnapshot: KeywordSearchResultPayload | null = null;
     let saveErrorNotified = false;
     let saveQueue: Promise<unknown> = Promise.resolve();
@@ -743,7 +771,8 @@ const KeywordSearchDialog = ({
     setClearingIndex(true);
     try {
       await clearBookTextIndex();
-      toast.success("已清除正文索引，下次搜索会重新读取书籍");
+      await clearUnifiedCorpus();
+      toast.success("已清除正文索引与统一语料索引，下次搜索会重新读取书籍");
     } catch (error) {
       console.error("清除正文索引失败:", error);
       toast.error("清除正文索引失败");
@@ -951,7 +980,7 @@ const KeywordSearchDialog = ({
                         </span>
                       </div>
                       <div className="keyword-search-saved-meta">
-                        {formatTime(item.createdAt)} · 命中 {item.stats.matchedBooks} 本 ·
+                        {formatTime(item.updatedAt ?? item.createdAt)} · 命中 {item.stats.matchedBooks} 本 ·
                         共 {item.stats.totalHits} 次 · 扫描 {item.stats.scannedBooks}/
                         {item.stats.totalBooks} 本
                         {item.completed === false
@@ -988,15 +1017,17 @@ const KeywordSearchDialog = ({
                   <div className="keyword-search-progress-head">
                     <span>
                       {progress.phase === "matching"
-                        ? "正在匹配关键词"
+                        ? "正在检索统一语料"
                         : progress.phase === "done"
                           ? "搜索完成"
-                          : "正在读取书籍正文"}
+                          : "正在构建统一语料索引"}
                       {progress.bookName ? `：${progress.bookName}` : ""}
                     </span>
                     <span>
-                      {progress.current} / {progress.total} 本 · 已命中{" "}
-                      {progress.matchedBooks} 本 / {progress.totalHits} 次
+                      {progress.phase === "matching" && progress.bookName
+                        ? ""
+                        : `${progress.current} / ${progress.total} 本 · `}
+                      已命中 {progress.matchedBooks} 本 / {progress.totalHits} 次
                     </span>
                   </div>
                   <div className="keyword-search-progress-track">
@@ -1006,7 +1037,7 @@ const KeywordSearchDialog = ({
                     />
                   </div>
                   <div className="keyword-search-progress-note">
-                    首次搜索会解析并缓存书籍正文索引，之后搜索会更快；可随时点击“停止搜索”。
+                    首次使用会解析书籍并构建统一的连续语料索引，之后所有书按同一份语料检索，速度只与文字总量有关；可随时点击“停止搜索”。
                   </div>
                 </div>
               ) : null}

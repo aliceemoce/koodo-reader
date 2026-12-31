@@ -5,14 +5,15 @@ import {
   KeywordSearchProgress,
   KeywordSearchResultPayload,
 } from "./types";
+import { sortKeywordBookHits } from "./matcher";
 import {
-  matchChaptersAgainstKeywords,
-  sortKeywordBookHits,
-} from "./matcher";
-import {
-  getIndexedBookChapters,
-  isUnsupportedKeywordSearchBook,
-} from "./extract";
+  buildCorpusSnapshot,
+  createCorpusSearchAccumulator,
+  ensureUnifiedCorpus,
+  getCorpusMatchProgress,
+  loadCorpusShard,
+  scanCorpusShard,
+} from "./corpus";
 
 export interface RunKeywordSearchOptions {
   books: KeywordSearchBook[];
@@ -41,8 +42,6 @@ const yieldToMain = async () => {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 };
 
-const YIELD_BUDGET_MS = 24;
-
 export const runKeywordSearch = async (
   options: RunKeywordSearchOptions
 ): Promise<RunKeywordSearchResult> => {
@@ -50,24 +49,101 @@ export const runKeywordSearch = async (
     options;
   const total = books.length;
   const skippedFormats: Record<string, number> = {};
-  const hits: KeywordBookHit[] = [];
-  let scannedBooks = 0;
   let skippedBooks = 0;
+  let scannedBooks = 0;
   let totalHits = 0;
   let cancelled = false;
   let lastPartialAt = 0;
-  let lastYieldAt = Date.now();
 
-  const buildPayload = (): KeywordSearchResultPayload => ({
+  const baseStats = () => ({
+    totalBooks: total,
+    scannedBooks,
+    matchedBooks: 0,
+    totalHits,
+    skippedBooks,
+    skippedFormats: { ...skippedFormats },
+  });
+
+  if (!keywords.length) {
+    skippedBooks = total;
+    for (const book of books) {
+      const format = (book.format || "未知").toUpperCase();
+      skippedFormats[format] = (skippedFormats[format] || 0) + 1;
+    }
+    const stats = baseStats();
+    onProgress?.({
+      phase: "done",
+      current: total,
+      total,
+      bookName: "",
+      matchedBooks: 0,
+      totalHits: 0,
+      skippedBooks,
+    });
+    return {
+      query: keywords.join(" "),
+      keywords,
+      matchMode,
+      results: [],
+      stats,
+      cancelled: false,
+    };
+  }
+
+  const emitProgress = (progress: KeywordSearchProgress) => {
+    onProgress?.(progress);
+  };
+
+  // 先把所有书统一构建成连续语料分片。构建过程会增量落盘：
+  // 即使第一次构建被中途停止，下次也会从已完成的部分继续。
+  const ensured = await ensureUnifiedCorpus({
+    books,
+    forceReindex: options.forceReindex,
+    shouldCancel,
+    onProgress: (progress) => {
+      emitProgress({
+        phase: "extracting",
+        current: progress.current,
+        total: progress.total,
+        bookName: progress.bookName,
+        matchedBooks: 0,
+        totalHits: 0,
+        skippedBooks: 0,
+      });
+    },
+  });
+  const manifest = ensured.manifest;
+  const activeGenerations = new Map<string, string>();
+  for (const book of books) {
+    const entry = manifest.books[book.key];
+    const format = (book.format || "未知").toUpperCase();
+    if (!entry || entry.skipped) {
+      skippedBooks += 1;
+      skippedFormats[format] = (skippedFormats[format] || 0) + 1;
+      continue;
+    }
+    activeGenerations.set(book.key, entry.generation);
+    scannedBooks += 1;
+  }
+
+  const bookMap = new Map(books.map((book) => [book.key, book]));
+  const accumulator = createCorpusSearchAccumulator(keywords);
+  let snapshotBooksEstimate = 0;
+  let processedShards = 0;
+  const buildPayload = (
+    snapshotResults: KeywordBookHit[],
+    snapshotTotalHits: number,
+    snapshotScannedBooks: number
+  ): KeywordSearchResultPayload => ({
     query: keywords.join(" "),
     keywords,
     matchMode,
-    results: sortKeywordBookHits(hits.slice()),
+    results: snapshotResults,
     stats: {
       totalBooks: total,
-      scannedBooks,
-      matchedBooks: hits.length,
-      totalHits,
+      scannedBooks: snapshotScannedBooks,
+      matchedBooks: snapshotResults.length,
+      totalHits: snapshotTotalHits,
       skippedBooks,
       skippedFormats: { ...skippedFormats },
     },
@@ -79,145 +155,109 @@ export const runKeywordSearch = async (
     if (!force && now - lastPartialAt < 800) return;
     lastPartialAt = now;
     try {
-      onPartial(buildPayload());
+      const snapshot = buildCorpusSnapshot(
+        accumulator,
+        activeGenerations,
+        bookMap,
+        matchMode
+      );
+      onPartial(
+        buildPayload(
+          sortKeywordBookHits(snapshot.results),
+          snapshot.totalHits,
+          snapshotBooksEstimate
+        )
+      );
     } catch (error) {
       console.warn("保存关键词搜索进度失败:", error);
     }
   };
 
-  const emit = (
-    phase: KeywordSearchProgress["phase"],
-    current: number,
-    bookName: string
-  ) => {
+  if (ensured.cancelled) {
+    const stats = baseStats();
     onProgress?.({
-      phase,
-      current,
+      phase: "done",
+      current: scannedBooks,
       total,
-      bookName,
-      matchedBooks: hits.length,
-      totalHits,
+      bookName: "",
+      matchedBooks: 0,
+      totalHits: 0,
       skippedBooks,
     });
-  };
+    return {
+      query: keywords.join(" "),
+      keywords,
+      matchMode,
+      results: [],
+      stats,
+      cancelled: true,
+    };
+  }
 
-  const maybeYield = async () => {
-    const now = Date.now();
-    if (now - lastYieldAt < YIELD_BUDGET_MS) return;
-    lastYieldAt = now;
-    await yieldToMain();
-  };
+  const shardCount = manifest.shardCount;
 
-  // 只预取下一本，最多同时保留两本书的正文索引，避免大书造成内存峰值。
-  type IndexedBook = Awaited<ReturnType<typeof getIndexedBookChapters>>;
-  const prefetched = new Map<number, Promise<IndexedBook>>();
-  const prefetch = (index: number) => {
-    if (
-      index < 0 ||
-      index >= books.length ||
-      prefetched.has(index) ||
-      !keywords.length
-    ) {
-      return;
-    }
-    const candidate = books[index];
-    if (isUnsupportedKeywordSearchBook(candidate)) return;
-    const promise = getIndexedBookChapters(candidate, {
-      forceReindex: options.forceReindex,
-    });
-    void promise.catch(() => {});
-    prefetched.set(index, promise);
-  };
-  prefetch(0);
-
-  for (let index = 0; index < books.length; index += 1) {
+  for (let shardId = 0; shardId < shardCount; shardId += 1) {
     if (shouldCancel?.()) {
       cancelled = true;
       break;
     }
-    prefetch(index + 1);
-    const book = books[index];
-    const format = (book.format || "未知").toUpperCase();
-    emit("extracting", index, book.name || "未命名书籍");
-
-    if (!keywords.length || isUnsupportedKeywordSearchBook(book)) {
-      skippedBooks += 1;
-      skippedFormats[format] = (skippedFormats[format] || 0) + 1;
-      emit("extracting", index + 1, book.name || "未命名书籍");
-      emitPartial();
-      await maybeYield();
-      continue;
-    }
-
-    try {
-      const pending = prefetched.get(index);
-      prefetched.delete(index);
-      const { chapters } = pending
-        ? await pending
-        : await getIndexedBookChapters(book, {
-            forceReindex: options.forceReindex,
-          });
-      if (shouldCancel?.()) {
-        cancelled = true;
-        break;
-      }
-      if (!chapters.length) {
-        skippedBooks += 1;
-        skippedFormats[format] = (skippedFormats[format] || 0) + 1;
-        emit("extracting", index + 1, book.name || "未命名书籍");
-        emitPartial();
-        await maybeYield();
-        continue;
-      }
-      scannedBooks += 1;
-      emit("matching", index, book.name || "未命名书籍");
-      const match = matchChaptersAgainstKeywords(
-        chapters,
-        keywords,
-        matchMode
+    const shard = await loadCorpusShard(shardId);
+    processedShards += 1;
+    if (shard) {
+      const scanCancelled = scanCorpusShard(
+        accumulator,
+        shard,
+        activeGenerations,
+        { shouldCancel }
       );
-      if (match.matched) {
-        totalHits += match.totalHits;
-        hits.push({
-          bookKey: book.key,
-          bookName: book.name || "未命名书籍",
-          author: book.author || "",
-          format,
-          totalHits: match.totalHits,
-          keywordHits: match.keywordHits,
-          matchedKeywords: match.matchedKeywords,
-          snippets: match.snippets,
-        });
+      if (scanCancelled || shouldCancel?.()) {
+        cancelled = true;
       }
-    } catch (error) {
-      console.warn("搜索书籍正文失败，已跳过:", book.name, error);
-      skippedBooks += 1;
-      skippedFormats[format] = (skippedFormats[format] || 0) + 1;
     }
-
-    emit("extracting", index + 1, book.name || "未命名书籍");
+    snapshotBooksEstimate = Math.round(
+      (scannedBooks * processedShards) / Math.max(1, shardCount)
+    );
+    const progressCounts = getCorpusMatchProgress(accumulator, matchMode);
+    emitProgress({
+      phase: "matching",
+      current: processedShards,
+      total: shardCount,
+      bookName: `语料分片 ${processedShards}/${shardCount}`,
+      matchedBooks: progressCounts.matchedBooks,
+      totalHits: progressCounts.totalHits,
+      skippedBooks,
+    });
     emitPartial();
-    await maybeYield();
+    if (cancelled) break;
+    await yieldToMain();
   }
-  prefetched.clear();
 
-  const results = sortKeywordBookHits(hits);
-  const stats = {
-    totalBooks: total,
-    scannedBooks,
+  const finalSnapshot = buildCorpusSnapshot(
+    accumulator,
+    activeGenerations,
+    bookMap,
+    matchMode
+  );
+  const results = sortKeywordBookHits(finalSnapshot.results);
+  totalHits = finalSnapshot.totalHits;
+  const finalScannedBooks = cancelled
+    ? snapshotBooksEstimate
+    : scannedBooks;
+  const payload = buildPayload(results, totalHits, finalScannedBooks);
+  if (cancelled) emitPartial(true);
+
+  emitProgress({
+    phase: "done",
+    current: cancelled ? finalScannedBooks : total,
+    total,
+    bookName: "",
     matchedBooks: results.length,
     totalHits,
     skippedBooks,
-    skippedFormats,
-  };
-  emit("done", cancelled ? scannedBooks : total, "");
+  });
 
   return {
-    query: keywords.join(" "),
-    keywords,
-    matchMode,
-    results,
-    stats,
+    ...payload,
     cancelled,
   };
 };

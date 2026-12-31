@@ -19,9 +19,12 @@ const indexStore = localforage.createInstance({
 interface StoredBookIndex {
   version: number;
   signature: string;
+  chapters?: BookChapterText[];
   compressedChapters?: Uint8Array;
   indexedAt: number;
 }
+
+const LEGACY_INDEX_VERSION = 1;
 
 const utf8Decoder = new TextDecoder();
 const utf8Encoder = new TextEncoder();
@@ -84,14 +87,17 @@ const readZipChapters = async (
   return chapters;
 };
 
-export const getBookIndexSignature = (book: KeywordSearchBook): string =>
+export const getBookIndexSignature = (
+  book: KeywordSearchBook,
+  version: number = INDEX_VERSION
+): string =>
   [
     book.key,
     book.md5 || "",
     book.size || 0,
     (book.format || "").toUpperCase(),
     book.charset || "",
-    INDEX_VERSION,
+    version,
   ].join("|");
 
 export const isUnsupportedKeywordSearchBook = (book: KeywordSearchBook) =>
@@ -499,6 +505,17 @@ export const getIndexedBookChapters = async (
         if (storedChapters && storedChapters.length > 0) {
           return { chapters: storedChapters, fromIndex: true };
         }
+      }
+      // 兼容压缩索引之前留下的旧缓存，避免升级后把已索引书籍全部重新解析。
+      if (
+        record &&
+        record.version === LEGACY_INDEX_VERSION &&
+        record.signature ===
+          getBookIndexSignature(book, LEGACY_INDEX_VERSION) &&
+        Array.isArray(record.chapters) &&
+        record.chapters.length > 0
+      ) {
+        return { chapters: record.chapters, fromIndex: true };
       }
     } catch (error) {
       console.warn("读取正文索引失败:", book.key, error);

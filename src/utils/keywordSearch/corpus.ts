@@ -16,6 +16,14 @@ const SNIPPET_CONTEXT_AFTER = 72;
 const SAMPLE_MATCHES_PER_KEYWORD = 20;
 const PERSIST_INTERVAL_MS = 2500;
 
+// 取样必须可复现，避免同一本书同一关键词每次搜索得到不同片段。
+const deterministicSampleRandom = (seed: number): number => {
+  let x = (seed + 0x6d2b79f5) | 0;
+  x = Math.imul(x ^ (x >>> 15), x | 1);
+  x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+  return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+};
+
 const corpusStore = localforage.createInstance({
   name: "koodo-reader-keyword-search-corpus",
   storeName: "corpus",
@@ -522,8 +530,13 @@ export const scanCorpusShard = (
         if (samples.length < sampleLimit) {
           slot = samples.length;
         } else {
-          // 蓄水池抽样：常见词命中极多时仍保持均匀、固定上限的上下文样本
-          const replaceIndex = Math.floor(Math.random() * count);
+          // 蓄水池抽样：常见词命中极多时仍保持均匀、固定上限的上下文样本；
+          // 用确定性伪随机序列保证结果可复现。
+          const replaceIndex = Math.floor(
+            deterministicSampleRandom(
+              Math.imul(count, 2654435761) >>> 0
+            ) * count
+          );
           if (replaceIndex < sampleLimit) slot = replaceIndex;
         }
         if (slot >= 0) {

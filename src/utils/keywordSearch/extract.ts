@@ -44,7 +44,7 @@ const encodeChaptersForStorage = (
   chapters: BookChapterText[]
 ): Uint8Array => {
   const encoded = new TextEncoder().encode(JSON.stringify(chapters));
-  return zlibSync(encoded, { level: 4 });
+  return zlibSync(encoded, { level: 1 });
 };
 
 export const getBookIndexSignature = (book: KeywordSearchBook): string =>

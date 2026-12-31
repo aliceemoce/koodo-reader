@@ -65,14 +65,28 @@ export const listSavedKeywordSearches = async (): Promise<
     .sort((a, b) => b.createdAt - a.createdAt);
 };
 
+export interface SaveKeywordSearchMeta {
+  id?: string;
+  createdAt?: number;
+  updatedAt?: number;
+  completed?: boolean;
+  cancelled?: boolean;
+}
+
 export const saveKeywordSearch = async (
-  payload: KeywordSearchResultPayload
+  payload: KeywordSearchResultPayload,
+  meta: SaveKeywordSearchMeta = {}
 ): Promise<SavedKeywordSearch> => {
   const now = Date.now();
   const record: SavedKeywordSearch = {
     ...payload,
-    id: `kws-${now}-${Math.random().toString(36).slice(2, 8)}`,
-    createdAt: now,
+    id:
+      meta.id ||
+      `kws-${now}-${Math.random().toString(36).slice(2, 8)}`,
+    createdAt: meta.createdAt ?? now,
+    updatedAt: meta.updatedAt ?? now,
+    completed: meta.completed ?? true,
+    cancelled: meta.cancelled ?? false,
   };
   await savedStore.setItem(record.id, record);
 

@@ -63,6 +63,9 @@ export interface KeywordSearchResultPayload {
 export interface SavedKeywordSearch extends KeywordSearchResultPayload {
   id: string;
   createdAt: number;
+  updatedAt?: number;
+  completed?: boolean;
+  cancelled?: boolean;
 }
 
 export interface KeywordSearchProgress {

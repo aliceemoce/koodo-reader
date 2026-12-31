@@ -20,6 +20,7 @@ export interface RunKeywordSearchOptions {
   matchMode: KeywordMatchMode;
   forceReindex?: boolean;
   onProgress?: (progress: KeywordSearchProgress) => void;
+  onPartial?: (payload: KeywordSearchResultPayload) => void;
   shouldCancel?: () => boolean;
 }
 
@@ -33,7 +34,8 @@ const yieldToMain = () =>
 export const runKeywordSearch = async (
   options: RunKeywordSearchOptions
 ): Promise<RunKeywordSearchResult> => {
-  const { books, keywords, matchMode, onProgress, shouldCancel } = options;
+  const { books, keywords, matchMode, onProgress, onPartial, shouldCancel } =
+    options;
   const total = books.length;
   const skippedFormats: Record<string, number> = {};
   const hits: KeywordBookHit[] = [];
@@ -41,6 +43,34 @@ export const runKeywordSearch = async (
   let skippedBooks = 0;
   let totalHits = 0;
   let cancelled = false;
+  let lastPartialAt = 0;
+
+  const buildPayload = (): KeywordSearchResultPayload => ({
+    query: keywords.join(" "),
+    keywords,
+    matchMode,
+    results: sortKeywordBookHits(hits.slice()),
+    stats: {
+      totalBooks: total,
+      scannedBooks,
+      matchedBooks: hits.length,
+      totalHits,
+      skippedBooks,
+      skippedFormats: { ...skippedFormats },
+    },
+  });
+
+  const emitPartial = (force = false) => {
+    if (!onPartial) return;
+    const now = Date.now();
+    if (!force && now - lastPartialAt < 800) return;
+    lastPartialAt = now;
+    try {
+      onPartial(buildPayload());
+    } catch (error) {
+      console.warn("保存关键词搜索进度失败:", error);
+    }
+  };
 
   const emit = (
     phase: KeywordSearchProgress["phase"],
@@ -71,6 +101,7 @@ export const runKeywordSearch = async (
       skippedBooks += 1;
       skippedFormats[format] = (skippedFormats[format] || 0) + 1;
       emit("extracting", index + 1, book.name || "未命名书籍");
+      emitPartial();
       await yieldToMain();
       continue;
     }
@@ -87,6 +118,7 @@ export const runKeywordSearch = async (
         skippedBooks += 1;
         skippedFormats[format] = (skippedFormats[format] || 0) + 1;
         emit("extracting", index + 1, book.name || "未命名书籍");
+        emitPartial();
         await yieldToMain();
         continue;
       }
@@ -117,6 +149,7 @@ export const runKeywordSearch = async (
     }
 
     emit("extracting", index + 1, book.name || "未命名书籍");
+    emitPartial();
     await yieldToMain();
   }
 

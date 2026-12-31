@@ -309,6 +309,18 @@ const KeywordSearchDialog = ({
       inputRef.current?.focus();
       return;
     }
+    const previousResult = useKeywordSearchStore.getState().activeResult;
+    if (previousResult && !autoSaved) {
+      try {
+        const record = await saveKeywordSearch(previousResult);
+        setSavedSearches((prev) => [
+          record,
+          ...prev.filter((item) => item.id !== record.id),
+        ]);
+      } catch (error) {
+        console.error("保留上一次搜索结果失败:", error);
+      }
+    }
     resetForNewSearch();
     setExpandedBooks({});
     setAutoSaved(false);
@@ -316,6 +328,46 @@ const KeywordSearchDialog = ({
     setSearching(true);
     setStopping(false);
     cancelRef.current = false;
+
+    const recordId = `kws-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+    const createdAt = Date.now();
+    let latestSnapshot: KeywordSearchResultPayload | null = null;
+    let saveErrorNotified = false;
+    let saveQueue: Promise<unknown> = Promise.resolve();
+
+    const upsertRecord = (
+      payload: KeywordSearchResultPayload,
+      meta: { completed: boolean; cancelled: boolean }
+    ): Promise<boolean> => {
+      latestSnapshot = payload;
+      const task = saveQueue.then(async () => {
+        try {
+          const record = await saveKeywordSearch(payload, {
+            id: recordId,
+            createdAt,
+            updatedAt: Date.now(),
+            completed: meta.completed,
+            cancelled: meta.cancelled,
+          });
+          setSavedSearches((prev) => {
+            const rest = prev.filter((item) => item.id !== record.id);
+            return [record, ...rest];
+          });
+          return true;
+        } catch (error) {
+          console.error("自动保存搜索进度失败:", error);
+          if (!saveErrorNotified) {
+            saveErrorNotified = true;
+            toast.error("自动保存搜索结果失败");
+          }
+          return false;
+        }
+      });
+      saveQueue = task;
+      return task;
+    };
 
     try {
       const rawBooks = await BookUtil.getAllBooks();
@@ -325,11 +377,35 @@ const KeywordSearchDialog = ({
         toast.error("书架里还没有书籍");
         return;
       }
+      const initialPayload: KeywordSearchResultPayload = {
+        query: keywords.join(" "),
+        keywords,
+        matchMode,
+        results: [],
+        stats: {
+          totalBooks: books.length,
+          scannedBooks: 0,
+          matchedBooks: 0,
+          totalHits: 0,
+          skippedBooks: 0,
+          skippedFormats: {},
+        },
+      };
+      void upsertRecord(initialPayload, {
+        completed: false,
+        cancelled: false,
+      });
       const result = await runKeywordSearch({
         books: books as KeywordSearchBook[],
         keywords,
         matchMode,
         onProgress: (item) => setProgress(item),
+        onPartial: (snapshot) => {
+          void upsertRecord(snapshot, {
+            completed: false,
+            cancelled: false,
+          });
+        },
         shouldCancel: () => cancelRef.current,
       });
       const payload: KeywordSearchResultPayload = {
@@ -339,21 +415,13 @@ const KeywordSearchDialog = ({
         results: result.results,
         stats: result.stats,
       };
+      const finalSaved = await upsertRecord(payload, {
+        completed: !result.cancelled,
+        cancelled: result.cancelled,
+      });
       setActiveResult(payload);
-      setSaving(true);
-      let autoSavedNow = false;
-      try {
-        await saveKeywordSearch(payload);
-        await refreshSavedSearches();
-        setAutoSaved(true);
-        autoSavedNow = true;
-      } catch (saveError) {
-        console.error("自动保存搜索结果失败:", saveError);
-        toast.error("自动保存搜索结果失败");
-      } finally {
-        setSaving(false);
-      }
-      const savedSuffix = autoSavedNow ? "，已自动保存" : "";
+      setAutoSaved(finalSaved);
+      const savedSuffix = finalSaved ? "，已自动保存" : "";
       if (result.cancelled) {
         toast(
           `已停止搜索：已扫描 ${result.stats.scannedBooks} 本，命中 ${result.stats.matchedBooks} 本${savedSuffix}`
@@ -364,6 +432,12 @@ const KeywordSearchDialog = ({
         );
       }
     } catch (error) {
+      if (latestSnapshot) {
+        await upsertRecord(latestSnapshot, {
+          completed: false,
+          cancelled: true,
+        });
+      }
       console.error("全书搜索失败:", error);
       toast.error(
         error instanceof Error ? `搜索失败：${error.message}` : "搜索失败"
@@ -859,7 +933,7 @@ const KeywordSearchDialog = ({
                 <div className="keyword-search-empty">
                   <div className="keyword-search-empty-title">还没有保存的搜索结果</div>
                   <div className="keyword-search-empty-desc">
-                    完成一次全书搜索后，点击“保存搜索结果”即可在这里回看
+                    每次搜索都会自动保存结果和已扫描进度，可在这里直接回看，不需要重新搜索
                   </div>
                 </div>
               ) : (
@@ -880,6 +954,11 @@ const KeywordSearchDialog = ({
                         {formatTime(item.createdAt)} · 命中 {item.stats.matchedBooks} 本 ·
                         共 {item.stats.totalHits} 次 · 扫描 {item.stats.scannedBooks}/
                         {item.stats.totalBooks} 本
+                        {item.completed === false
+                          ? item.cancelled
+                            ? " · 已停止（保留已扫描结果）"
+                            : " · 未完成（已保留进度）"
+                          : ""}
                       </div>
                     </div>
                     <div className="keyword-search-saved-actions">

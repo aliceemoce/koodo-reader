@@ -111,11 +111,19 @@ const formatPercent = (value: number): string =>
   `${Math.round(Math.max(0, Number(value) || 0) * 100)}%`;
 
 const MINING_ROLE_LABEL: Record<string, string> = {
-  seed: "种子词",
+  seed: "种子锚点",
   attribute: "高置信属性词",
   suggested: "建议词",
   weak: "弱相关",
   noise: "噪声词",
+};
+
+const MINING_ROLE_HINT: Record<string, string> = {
+  seed: "用于圈定目标书，本身不作为“发现词”判断",
+  attribute: "命中书足够多，且出现该词的书中属于目标书的比例高、提升度也高",
+  suggested: "有一定相关性和区分度，但未达到高置信门槛",
+  weak: "与目标书相关性或区分度不足",
+  noise: "在全部书里太常见，几乎不能区分目标属性",
 };
 
 const formatTime = (timestamp: number) => {
@@ -1142,8 +1150,7 @@ const KeywordSearchDialog = ({
                 ✦ AI 找词与属性统计
               </div>
               <div className="keyword-search-mining-subtitle">
-                先由 AI
-                根据需求提出种子词和候选词，再扫描全库正文逐本统计：哪些词在目标书里概率高、哪些词出现基本就意味着目标属性；可直接勾选“使用”或“屏蔽”。
+                AI 先明确目标属性并给出高纯度种子锚点，再扫描全库统计候选词：命中任意种子锚点即视为目标书；种子锚点只负责定义目标，统计结果用来判断哪些候选词真正能代表目标属性。可直接勾选“使用”或“屏蔽”。
               </div>
             </div>
             <button
@@ -1201,7 +1208,8 @@ const KeywordSearchDialog = ({
           ) : null}
           {miningPlan && (miningScanning || miningLoading) ? (
             <div className="keyword-search-mining-plan">
-              种子词：{miningPlan.seeds.join(" ") || "无"}
+              {miningPlan.attribute ? `目标属性：${miningPlan.attribute}；` : ""}
+              种子锚点：{miningPlan.seeds.join(" ") || "无"}
               {miningPlan.candidates.length
                 ? `；候选词：${miningPlan.candidates.join(" ")}`
                 : ""}
@@ -1216,18 +1224,38 @@ const KeywordSearchDialog = ({
           {miningResult ? (
             <>
               <div className="keyword-search-mining-summary">
+                {miningResult.attribute ? (
+                  <span>目标属性：{miningResult.attribute}</span>
+                ) : null}
                 <span>
                   已扫描 {miningResult.scannedBooks} / {miningResult.totalBooks}{" "}
-                  本
-                </span>
-                <span>
-                  种子词圈定目标书 {miningResult.positiveBooks} 本（占{" "}
+                  本；命中任意种子锚点即算目标书，共 {miningResult.positiveBooks} 本（占{" "}
                   {formatPercent(miningResult.baseRate)}）
                 </span>
                 <span>
-                  P(属性|词) = 出现该词的书里属于目标书的比例；提升度 =
-                  相对全库基线的倍数
+                  判定标准（本次）：高置信属性词 = 命中书 ≥{" "}
+                  {miningResult.minAttributeBooks} 且 P(属性|词) ≥{" "}
+                  {formatPercent(miningResult.minAttributePrecision)} 且
+                  提升度 ≥ 1.50（目标越泛，精确率门槛越高）；建议词 = 命中书 ≥{" "}
+                  {miningResult.minSuggestedBooks} 且 P(属性|词) ≥ 65% 且
+                  提升度 ≥ 1.30；其余为弱相关；覆盖全库 ≥ 20% 且提升度 &lt;
+                  1.15 为噪声词。
                 </span>
+                <span>
+                  P(属性|词) = 出现该词的书里属于目标书的比例；目标覆盖 =
+                  目标书里出现该词的比例；提升度 = P(属性|词) ÷
+                  目标书占全库比例。
+                </span>
+                <span>
+                  种子锚点只用于定义目标书，本身不作为“发现词”；只用 2
+                  到 4 个高纯度核心词圈定目标。
+                </span>
+                {miningResult.baseRate > 0.35 ? (
+                  <span>
+                    注意：本次目标书占比偏高（{formatPercent(miningResult.baseRate)}
+                    ），说明种子锚点偏泛，提升度上限有限；建议输入更具体的需求后重新统计。
+                  </span>
+                ) : null}
               </div>
               {miningResult.positiveBooks === 0 ? (
                 <div className="keyword-search-mining-error">
@@ -1259,6 +1287,7 @@ const KeywordSearchDialog = ({
                         <td>
                           <span
                             className={`keyword-search-mining-badge ${stat.role}`}
+                            title={MINING_ROLE_HINT[stat.role] || ""}
                           >
                             {MINING_ROLE_LABEL[stat.role] || stat.role}
                           </span>

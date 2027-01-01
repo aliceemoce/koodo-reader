@@ -3,6 +3,7 @@ import { getSearchAIModel } from "./ai";
 import { KeywordSearchBook } from "./types";
 
 export interface KeywordPlan {
+  attribute?: string;
   seeds: string[];
   candidates: string[];
 }
@@ -28,6 +29,7 @@ export interface KeywordCandidateStat {
 
 export interface KeywordMiningResult {
   requirement: string;
+  attribute?: string;
   seeds: string[];
   candidates: KeywordCandidateStat[];
   scannedBooks: number;
@@ -35,6 +37,9 @@ export interface KeywordMiningResult {
   skippedBooks: number;
   positiveBooks: number;
   baseRate: number;
+  minAttributeBooks: number;
+  minSuggestedBooks: number;
+  minAttributePrecision: number;
   hitBookKeys: Record<string, string[]>;
   updatedAt: number;
 }
@@ -104,6 +109,72 @@ const uniqueKeywords = (items: string[]): string[] => {
   return result;
 };
 
+const cleanAttribute = (value: unknown): string =>
+  String(value || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+
+// 这些词在多数需求里只是场景/泛身体词，单独拿来做种子会把目标书圈得过大。
+// 只有 AI 同时给出了至少两个更具体的核心种子时，才把它们降为候选词。
+const GENERIC_SEED_WORDS = new Set([
+  "脚",
+  "脚部",
+  "足部",
+  "脚趾",
+  "脚趾头",
+  "脚踝",
+  "脚丫",
+  "腿",
+  "双腿",
+  "小腿",
+  "大腿",
+  "丝袜",
+  "白丝",
+  "黑丝",
+  "肉丝",
+  "袜子",
+  "高跟鞋",
+  "鞋子",
+  "女人",
+  "女孩",
+  "女性",
+  "女主",
+  "主角",
+]);
+
+const isSeedVariant = (keyword: string, seeds: string[]): boolean => {
+  const value = keyword.toLocaleLowerCase();
+  return seeds.some((seed) => {
+    const anchor = seed.toLocaleLowerCase();
+    if (!anchor || anchor === value) return false;
+    return value.includes(anchor) || anchor.includes(value);
+  });
+};
+
+const refinePlanKeywords = (
+  seedInput: string[],
+  candidateInput: string[]
+): KeywordPlan => {
+  const allSeeds = uniqueKeywords(seedInput).slice(0, 4);
+  const specificSeeds = allSeeds.filter(
+    (item) => !GENERIC_SEED_WORDS.has(item.toLocaleLowerCase())
+  );
+  const demotedSeeds =
+    specificSeeds.length >= 2 && specificSeeds.length < allSeeds.length
+      ? allSeeds.filter(
+          (item) => GENERIC_SEED_WORDS.has(item.toLocaleLowerCase())
+        )
+      : [];
+  const seeds = demotedSeeds.length ? specificSeeds : allSeeds;
+  const seedKeys = new Set(seeds.map((item) => item.toLocaleLowerCase()));
+  const candidates = uniqueKeywords([...candidateInput, ...demotedSeeds])
+    .filter((item) => !seedKeys.has(item.toLocaleLowerCase()))
+    .filter((item) => !isSeedVariant(item, allSeeds))
+    .slice(0, 18);
+  return { seeds, candidates };
+};
+
 export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
   const cleaned = String(response || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
@@ -114,19 +185,17 @@ export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
   if (start >= 0 && end > start) {
     try {
       const parsed = JSON.parse(cleaned.slice(start, end + 1));
-      const seeds = uniqueKeywords(
-        splitKeywordList(parsed.seeds).map(normalizePlanKeyword)
-      ).slice(0, 4);
-      const seedKeys = new Set(seeds.map((item) => item.toLocaleLowerCase()));
-      const candidates = uniqueKeywords(
+      const refined = refinePlanKeywords(
+        splitKeywordList(parsed.seeds).map(normalizePlanKeyword),
         splitKeywordList(parsed.candidates).map(normalizePlanKeyword)
-      )
-        .filter((item) => !seedKeys.has(item.toLocaleLowerCase()))
-        .slice(0, 18);
-      if (seeds.length || candidates.length) {
+      );
+      if (refined.seeds.length || refined.candidates.length) {
         return {
-          seeds: seeds.length ? seeds : candidates.slice(0, 2),
-          candidates,
+          attribute: cleanAttribute(parsed.attribute),
+          seeds: refined.seeds.length
+            ? refined.seeds
+            : refined.candidates.slice(0, 2),
+          candidates: refined.candidates.slice(0, 18),
         };
       }
     } catch (error) {
@@ -136,9 +205,11 @@ export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
   const all = uniqueKeywords(
     splitKeywordList(cleaned).map(normalizePlanKeyword)
   );
-  const seeds = all.slice(0, 2);
-  const candidates = all.slice(2, 20);
-  return { seeds, candidates };
+  const refined = refinePlanKeywords(all.slice(0, 2), all.slice(2, 20));
+  return {
+    seeds: refined.seeds,
+    candidates: refined.candidates,
+  };
 };
 
 export const buildFallbackKeywordPlan = (requirement: string): KeywordPlan => {
@@ -174,17 +245,14 @@ export const analyzeKeywordRequirementWithAI = async (
   if (!input) {
     throw new Error("请先输入想找的书或属性描述");
   }
-  const prompt = `你是电子书全文检索策略助手。用户想在书库中找符合某种需求的书。请提出用于“正文固定字面包含匹配”的关键词，以及用于验证哪些词能代表目标属性的候选词。
-只输出 JSON，不要解释、不要 markdown：
-{"seeds":["1到4个最能代表核心需求的种子词"],"candidates":["8到18个候选属性词"]}
-要求：
-- 每个词都必须是小说正文里会自然连续出现的字面词，例如身体部位、服饰、物件、动作、称呼、身份、场景；
-- 每个词长度 1 到 8 个字；
-- seeds 用来圈定目标书，例如核心情节、属性、身份、物品或称呼；
-- candidates 包括同义词、别名、常见称呼、相关动作、相关物品或相关属性表达；
-- 不要输出“一个”“但是”“然后”这类泛词，不要输出句子；
-- 不要输出“脚部特写”“腿部细节”“足弓描写”这种评论、概括或写作术语，应输出正文里真实出现的“脚部”“腿部”“足弓”“脚趾”“脚踝”等词；
-- candidates 不要重复 seeds。
+  const prompt = `你是电子书全文检索分析助手。用户想找具有某种“目标属性”的小说。只输出 JSON，不要解释、不要 markdown：
+{"attribute":"一句话目标属性","seeds":["2到4个高纯度锚点词"],"candidates":["6到12个待验证候选词"]}
+标准：
+- 只要书里字面出现任意一个 seed，就认为它属于目标书；所以 seeds 必须是精确、有区分度的核心词，不能是场景、服饰或泛身体词。
+- 需求里列举多个词时，优先把最具体、最能单独代表属性的词放进 seeds；丝袜、袜子、高跟鞋、脚、腿、脚踝、脚趾这类词应放 candidates，不要放 seeds。
+- candidates 不能重复 seed，不能包含 seed 或成为 seed 的子串；必须是小说正文里自然连续出现的字面词，长度 1 到 8 个字。
+- 不要输出“脚部特写”“腿部细节”“足弓描写”这类评论、概括或写作术语。
+- 示例：需求“找有足控福利描写，重点是玉足、丝袜、足弓、美足、脚趾、脚踝的小说” → {"attribute":"正文有对女性足部的审美或恋足向描写","seeds":["玉足","美足","嫩足"],"candidates":["足弓","脚趾","脚心","脚背","脚踝","脚丫","脚部","足部","丝袜","白丝","高跟鞋"]}
 用户需求：${input}`;
   const response = await requestAICompletion(model, prompt, {
     forceDisableThinking: true,
@@ -488,6 +556,7 @@ const scanBookTextIndex = async (options: {
 
 export interface ComputeKeywordStatsInput {
   requirement: string;
+  attribute?: string;
   seeds: string[];
   candidates: string[];
   books: KeywordSearchBook[];
@@ -508,11 +577,10 @@ const ROLE_ORDER: Record<KeywordCandidateRole, number> = {
 export const computeKeywordMiningStats = (
   input: ComputeKeywordStatsInput
 ): KeywordMiningResult => {
-  const seeds = uniqueKeywords(input.seeds);
+  const refined = refinePlanKeywords(input.seeds, input.candidates);
+  const seeds = refined.seeds;
   const seedKeys = new Set(seeds.map((keyword) => keyword.toLocaleLowerCase()));
-  const candidates = uniqueKeywords(input.candidates).filter(
-    (keyword) => !seedKeys.has(keyword.toLocaleLowerCase())
-  );
+  const candidates = refined.candidates;
   const keywords = [...seeds, ...candidates];
   const keywordSet = new Set(keywords);
   const bookNameMap = new Map(input.books.map((book) => [book.key, book.name]));
@@ -546,12 +614,26 @@ export const computeKeywordMiningStats = (
   const totalBooks = Math.max(input.totalBooks, scannedBooks);
   const positiveBooks = positiveBookKeys.size;
   const baseRate = scannedBooks > 0 ? positiveBooks / scannedBooks : 0;
+  // 目标越泛，越需要更高的精确率才能称为“高置信”；目标很稀有时，
+  // 3 到 4 倍基线精确率伴随高提升度已经足以构成强证据。
+  const minAttributePrecision = Math.max(
+    0.6,
+    Math.min(0.9, baseRate * 4)
+  );
 
   const sampleMap = new Map<string, WorkerSample>();
   input.samples.forEach((sample) => {
     if (!sample || !keywordSet.has(sample.keyword)) return;
     if (!sampleMap.has(sample.keyword)) sampleMap.set(sample.keyword, sample);
   });
+  const minAttributeBooks = Math.max(
+    2,
+    Math.min(30, Math.ceil(positiveBooks * 0.005))
+  );
+  const minSuggestedBooks = Math.max(
+    2,
+    Math.min(5, Math.ceil(positiveBooks * 0.001))
+  );
 
   const stats: KeywordCandidateStat[] = keywords.map((keyword) => {
     const bookKeys = hitBookKeys[keyword] || [];
@@ -563,29 +645,20 @@ export const computeKeywordMiningStats = (
     const coverage = positiveBooks > 0 ? targetBooks / positiveBooks : 0;
     const precision = books > 0 ? targetBooks / books : 0;
     const lift = baseRate > 0 ? precision / baseRate : 0;
-    // 高置信属性词除了精确率高，还必须有足够多的目标书支撑；
-    // 否则像“脚部特写”这种只命中 4 本的评论词也会被误判成高置信属性词。
-    const minAttributeBooks = Math.max(
-      2,
-      Math.min(30, Math.ceil(positiveBooks * 0.005))
-    );
-    const minSuggestedBooks = Math.max(
-      2,
-      Math.min(5, Math.ceil(positiveBooks * 0.001))
-    );
     let role: KeywordCandidateRole = "weak";
     if (seedKeys.has(keyword.toLocaleLowerCase())) {
       role = "seed";
     } else if (
       books >= minAttributeBooks &&
       targetBooks >= minAttributeBooks &&
-      precision >= 0.8 &&
+      precision >= minAttributePrecision &&
       lift >= 1.5
     ) {
       role = "attribute";
     } else if (
       books >= minSuggestedBooks &&
       targetBooks >= minSuggestedBooks &&
+      precision >= 0.65 &&
       lift >= 1.3
     ) {
       role = "suggested";
@@ -628,6 +701,7 @@ export const computeKeywordMiningStats = (
 
   return {
     requirement: input.requirement,
+    attribute: cleanAttribute(input.attribute),
     seeds,
     candidates: visibleStats,
     scannedBooks,
@@ -635,6 +709,9 @@ export const computeKeywordMiningStats = (
     skippedBooks: Math.max(0, totalBooks - scannedBooks),
     positiveBooks,
     baseRate,
+    minAttributeBooks,
+    minSuggestedBooks,
+    minAttributePrecision,
     hitBookKeys,
     updatedAt: Date.now(),
   };
@@ -648,11 +725,9 @@ export const buildKeywordMiningResult = async (options: {
   shouldCancel?: () => boolean;
 }): Promise<KeywordMiningResult> => {
   const { books, requirement, plan, onProgress, shouldCancel } = options;
-  const seeds = uniqueKeywords(plan.seeds).slice(0, 4);
-  const seedKeys = new Set(seeds.map((keyword) => keyword.toLocaleLowerCase()));
-  const candidates = uniqueKeywords(plan.candidates)
-    .filter((keyword) => !seedKeys.has(keyword.toLocaleLowerCase()))
-    .slice(0, 18);
+  const refined = refinePlanKeywords(plan.seeds, plan.candidates);
+  const seeds = refined.seeds.slice(0, 4);
+  const candidates = refined.candidates.slice(0, 18);
   const keywords = [...seeds, ...candidates];
   if (!keywords.length) {
     throw new Error("没有可用于统计的关键词");
@@ -669,6 +744,7 @@ export const buildKeywordMiningResult = async (options: {
   });
   return computeKeywordMiningStats({
     requirement,
+    attribute: plan.attribute,
     seeds,
     candidates,
     books,

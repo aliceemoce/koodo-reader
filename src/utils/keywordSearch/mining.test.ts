@@ -25,8 +25,9 @@ describe("keyword mining", () => {
   it("parses AI JSON plans and deduplicates seeds and candidates", () => {
     const plan = parseAIKeywordPlanResponse(`<think>hidden</think>
 \`\`\`json
-{"seeds":["玉足","美足","玉足","足弓描写"],"candidates":["玉足","嫩足","丝袜","足弓","丝袜","脚部特写","腿部细节","足弓描写","一个"]}
+{"attribute":"正文有对女性足部的审美描写","seeds":["玉足","美足","玉足","足弓描写"],"candidates":["玉足","嫩足","丝袜","足弓","丝袜","脚部特写","腿部细节","足弓描写","一个"]}
 \`\`\``);
+    expect(plan.attribute).toBe("正文有对女性足部的审美描写");
     expect(plan.seeds).toEqual(["玉足", "美足", "足弓"]);
     expect(plan.candidates).toEqual([
       "嫩足",
@@ -35,6 +36,20 @@ describe("keyword mining", () => {
       "腿部",
       "一个",
     ]);
+  });
+
+  it("demotes generic seeds and removes candidate variants of a seed", () => {
+    const plan = parseAIKeywordPlanResponse(`{
+      "attribute":"正文有足控福利描写",
+      "seeds":["玉足","美足","丝袜","脚趾"],
+      "candidates":["脚趾头","白丝","足弓","美足感","脚心"]
+    }`);
+    expect(plan.seeds).toEqual(["玉足", "美足"]);
+    expect(plan.candidates).toContain("丝袜");
+    expect(plan.candidates).toContain("脚趾");
+    expect(plan.candidates).toContain("足弓");
+    expect(plan.candidates).not.toContain("脚趾头");
+    expect(plan.candidates).not.toContain("美足感");
   });
 
   it("builds a usable fallback plan without an AI model", () => {

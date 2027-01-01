@@ -61,6 +61,22 @@ const cleanKeyword = (value: unknown): string =>
     .replace(/[\s"'“”‘’`,，。；;：:、)）(（\[\]【】]+$/, "")
     .trim();
 
+// AI 容易把“脚部特写 / 腿部细节 / 足弓描写”这类评论或概括词当成正文词。
+// 这些词通常只出现在写作说明里，不能作为正文检索词；优先还原成核心词，
+// 还原不了就丢弃。
+const META_KEYWORD_SUFFIX =
+  /(描写|特写|细节|刻画|镜头|画面|场景|桥段|设定|属性|标签)$/u;
+
+const normalizePlanKeyword = (value: unknown): string => {
+  const keyword = cleanKeyword(value);
+  if (!keyword) return "";
+  const normalized = cleanKeyword(keyword.replace(META_KEYWORD_SUFFIX, ""));
+  if (normalized !== keyword) {
+    return normalized.length >= 2 && normalized.length <= 8 ? normalized : "";
+  }
+  return keyword.length <= 12 ? keyword : "";
+};
+
 const splitKeywordList = (value: unknown): string[] => {
   const raw = Array.isArray(value) ? value : [value];
   const out: string[] = [];
@@ -98,9 +114,13 @@ export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
   if (start >= 0 && end > start) {
     try {
       const parsed = JSON.parse(cleaned.slice(start, end + 1));
-      const seeds = uniqueKeywords(splitKeywordList(parsed.seeds)).slice(0, 4);
+      const seeds = uniqueKeywords(
+        splitKeywordList(parsed.seeds).map(normalizePlanKeyword)
+      ).slice(0, 4);
       const seedKeys = new Set(seeds.map((item) => item.toLocaleLowerCase()));
-      const candidates = uniqueKeywords(splitKeywordList(parsed.candidates))
+      const candidates = uniqueKeywords(
+        splitKeywordList(parsed.candidates).map(normalizePlanKeyword)
+      )
         .filter((item) => !seedKeys.has(item.toLocaleLowerCase()))
         .slice(0, 18);
       if (seeds.length || candidates.length) {
@@ -113,7 +133,9 @@ export const parseAIKeywordPlanResponse = (response: string): KeywordPlan => {
       // 回退到按行解析
     }
   }
-  const all = uniqueKeywords(splitKeywordList(cleaned));
+  const all = uniqueKeywords(
+    splitKeywordList(cleaned).map(normalizePlanKeyword)
+  );
   const seeds = all.slice(0, 2);
   const candidates = all.slice(2, 20);
   return { seeds, candidates };
@@ -156,10 +178,12 @@ export const analyzeKeywordRequirementWithAI = async (
 只输出 JSON，不要解释、不要 markdown：
 {"seeds":["1到4个最能代表核心需求的种子词"],"candidates":["8到18个候选属性词"]}
 要求：
-- 每个词都必须是书籍正文可能连续出现的字面片段，长度 1 到 8 个字；
+- 每个词都必须是小说正文里会自然连续出现的字面词，例如身体部位、服饰、物件、动作、称呼、身份、场景；
+- 每个词长度 1 到 8 个字；
 - seeds 用来圈定目标书，例如核心情节、属性、身份、物品或称呼；
 - candidates 包括同义词、别名、常见称呼、相关动作、相关物品或相关属性表达；
 - 不要输出“一个”“但是”“然后”这类泛词，不要输出句子；
+- 不要输出“脚部特写”“腿部细节”“足弓描写”这种评论、概括或写作术语，应输出正文里真实出现的“脚部”“腿部”“足弓”“脚趾”“脚踝”等词；
 - candidates 不要重复 seeds。
 用户需求：${input}`;
   const response = await requestAICompletion(model, prompt, {
@@ -539,17 +563,31 @@ export const computeKeywordMiningStats = (
     const coverage = positiveBooks > 0 ? targetBooks / positiveBooks : 0;
     const precision = books > 0 ? targetBooks / books : 0;
     const lift = baseRate > 0 ? precision / baseRate : 0;
+    // 高置信属性词除了精确率高，还必须有足够多的目标书支撑；
+    // 否则像“脚部特写”这种只命中 4 本的评论词也会被误判成高置信属性词。
+    const minAttributeBooks = Math.max(
+      2,
+      Math.min(30, Math.ceil(positiveBooks * 0.005))
+    );
+    const minSuggestedBooks = Math.max(
+      2,
+      Math.min(5, Math.ceil(positiveBooks * 0.001))
+    );
     let role: KeywordCandidateRole = "weak";
     if (seedKeys.has(keyword.toLocaleLowerCase())) {
       role = "seed";
     } else if (
-      books >= 3 &&
-      targetBooks >= 3 &&
+      books >= minAttributeBooks &&
+      targetBooks >= minAttributeBooks &&
       precision >= 0.8 &&
       lift >= 1.5
     ) {
       role = "attribute";
-    } else if (books >= 2 && targetBooks >= 2 && lift >= 1.3) {
+    } else if (
+      books >= minSuggestedBooks &&
+      targetBooks >= minSuggestedBooks &&
+      lift >= 1.3
+    ) {
       role = "suggested";
     } else if (
       books >= Math.max(10, Math.round(scannedBooks * 0.2)) &&
@@ -577,7 +615,10 @@ export const computeKeywordMiningStats = (
     };
   });
 
-  stats.sort((a, b) => {
+  const visibleStats = stats.filter(
+    (item) => item.role === "seed" || item.books > 0
+  );
+  visibleStats.sort((a, b) => {
     const roleDiff = ROLE_ORDER[a.role] - ROLE_ORDER[b.role];
     if (roleDiff !== 0) return roleDiff;
     if (b.lift !== a.lift) return b.lift - a.lift;
@@ -588,7 +629,7 @@ export const computeKeywordMiningStats = (
   return {
     requirement: input.requirement,
     seeds,
-    candidates: stats,
+    candidates: visibleStats,
     scannedBooks,
     totalBooks,
     skippedBooks: Math.max(0, totalBooks - scannedBooks),

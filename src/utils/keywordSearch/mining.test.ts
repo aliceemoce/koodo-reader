@@ -25,10 +25,16 @@ describe("keyword mining", () => {
   it("parses AI JSON plans and deduplicates seeds and candidates", () => {
     const plan = parseAIKeywordPlanResponse(`<think>hidden</think>
 \`\`\`json
-{"seeds":["玉足","美足","玉足"],"candidates":["玉足","嫩足","丝袜","足弓","丝袜","一个"]}
+{"seeds":["玉足","美足","玉足","足弓描写"],"candidates":["玉足","嫩足","丝袜","足弓","丝袜","脚部特写","腿部细节","足弓描写","一个"]}
 \`\`\``);
-    expect(plan.seeds).toEqual(["玉足", "美足"]);
-    expect(plan.candidates).toEqual(["嫩足", "丝袜", "足弓", "一个"]);
+    expect(plan.seeds).toEqual(["玉足", "美足", "足弓"]);
+    expect(plan.candidates).toEqual([
+      "嫩足",
+      "丝袜",
+      "脚部",
+      "腿部",
+      "一个",
+    ]);
   });
 
   it("builds a usable fallback plan without an AI model", () => {
@@ -95,5 +101,39 @@ describe("keyword mining", () => {
     const seed = result.candidates.find((item) => item.keyword === "种子")!;
     expect(seed.role).toBe("seed");
     expect(result.positiveBooks).toBe(4);
+  });
+
+  it("does not treat tiny sample candidates as high-confidence attributes", () => {
+    const total = 10000;
+    const books = Array.from({ length: total }, (_, index) =>
+      makeBook(String(index + 1), `书${index + 1}`)
+    );
+    const bookResults: Array<{
+      bookKey: string;
+      hits: Record<string, number>;
+    }> = Array.from({ length: total }, (_, index) => ({
+      bookKey: String(index + 1),
+      hits: (index < 6000
+        ? { 种子: 1, 常见属性词: 1 }
+        : index < 6004
+          ? { 稀有评论词: 1 }
+          : {}) as Record<string, number>,
+    }));
+    const result = computeKeywordMiningStats({
+      requirement: "测试稀有词",
+      seeds: ["种子"],
+      candidates: ["常见属性词", "稀有评论词"],
+      books,
+      totalBooks: total,
+      scannedBooks: total,
+      bookResults,
+      samples: [],
+    });
+    const common = result.candidates.find((item) => item.keyword === "常见属性词")!;
+    expect(common.role).toBe("attribute");
+    const rare = result.candidates.find((item) => item.keyword === "稀有评论词")!;
+    expect(rare.books).toBe(4);
+    expect(rare.role).not.toBe("attribute");
+    expect(rare.role).not.toBe("suggested");
   });
 });

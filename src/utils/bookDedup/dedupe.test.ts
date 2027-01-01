@@ -69,6 +69,20 @@ describe("buildBookFingerprint", () => {
     expect(fp.chapterCount).toBe(1);
     expect(fp.totalChars).toBe(2);
   });
+
+  it("章节标题写法不同、或只有标题没有正文的空章节不影响正文比对", () => {
+    const withEmptyChapter = splitTxtChapters(
+      "第1章 开端\n正文一\n第2章 发展\n正文二\n第3章 多余标题\n第4章 结局\n正文三\n"
+    );
+    const withDifferentHeadings = splitTxtChapters(
+      "第一章 开端\n正文一  \n第二章 发展\n\u3000正文二\n第三章 结局\n正文三\n"
+    );
+    const a = buildBookFingerprint(withEmptyChapter);
+    const b = buildBookFingerprint(withDifferentHeadings);
+    expect(a.chapterCount).toBe(3);
+    expect(a.hashes).toBe(b.hashes);
+    expect(a.totalChars).toBe(b.totalChars);
+  });
 });
 
 describe("buildDuplicateGroups", () => {

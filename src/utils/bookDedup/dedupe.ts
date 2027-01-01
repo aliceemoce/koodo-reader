@@ -5,10 +5,12 @@
  * 1. 完全相同：两本书章节数相同，且章节正文（忽略空白）完全一致；
  * 2. 覆盖：A 的章节数不少于 B，且 B 的每一章正文（忽略空白）都能在 A 的章节里找到。
  *
+ * 只比较章节标题之后的正文：不同来源的章节标题写法可能不同（如「第一章 标题」与
+ * 「第1章 第一章 标题」），只有标题没有正文的空章节也不参与比较。
  * 只有能明确判定时才认为可清理，不做模糊相似度判断。
  */
 
-export const DEDUP_FINGERPRINT_VERSION = 1;
+export const DEDUP_FINGERPRINT_VERSION = 2;
 
 export interface ChapterDigest {
   hash: string;
@@ -80,8 +82,10 @@ const CHAPTER_HEADING_SOURCE =
   "^[ \\t\\u3000]*(?:第\\s*[0-9零一二三四五六七八九十百千万〇两]+\\s*[章回节卷]|(?:chapter|Chapter|CHAPTER)\\s+\\d+)";
 
 /**
- * TXT 按章节标题切分。找不到 2 个以上章节标题时，整篇当作 1 章。
- * 与「正文覆盖」判定保持一致：第一个章节标题之前的前言/卷首不参与比较。
+ * TXT 按章节标题切分，返回每章标题行之后的正文（不含章节标题行）。
+ * 找不到 2 个以上章节标题时，整篇当作 1 章（保留全文）。
+ * 与「正文覆盖」判定保持一致：第一个章节标题之前的前言/卷首不参与比较；
+ * 只有标题没有正文的空章节返回空串，由 buildBookFingerprint 忽略。
  */
 export const splitTxtChapters = (text: string): string[] => {
   const source = text || "";
@@ -102,7 +106,9 @@ export const splitTxtChapters = (text: string): string[] => {
   const chapters: string[] = [];
   for (let i = 0; i < starts.length; i += 1) {
     const end = i + 1 < starts.length ? starts[i + 1] : source.length;
-    chapters.push(source.slice(starts[i], end));
+    const chunk = source.slice(starts[i], end);
+    const lineBreak = chunk.indexOf("\n");
+    chapters.push(lineBreak >= 0 ? chunk.slice(lineBreak + 1) : "");
   }
   return chapters;
 };

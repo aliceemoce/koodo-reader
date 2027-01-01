@@ -169,6 +169,14 @@ export const updateNetworkBook = (
 export const getNetworkBook = (key: string) =>
   invokeBookSource<NetworkBookMeta | null>("getNetworkBook", { key });
 
+export type NetworkChapterContent = {
+  content: string;
+  displayTitle: string;
+  fromCache: boolean;
+  fallbackSourceUrl?: string;
+  fallbackSourceName?: string;
+};
+
 export const listNetworkBooks = () =>
   invokeBookSource<NetworkBookMeta[]>("listNetworkBooks");
 

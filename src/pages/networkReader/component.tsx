@@ -6,6 +6,7 @@ import {
   invokeBookSource,
   NetworkBookMeta,
   NetworkChapter,
+  NetworkChapterContent,
   updateNetworkBook,
 } from "../../utils/networkBook/client";
 
@@ -56,6 +57,7 @@ const NetworkReader = () => {
   const [chapterIndex, setChapterIndex] = useState(0);
   const [content, setContent] = useState("");
   const [displayTitle, setDisplayTitle] = useState("");
+  const [fallbackSource, setFallbackSource] = useState("");
   const [loadingMeta, setLoadingMeta] = useState(true);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingContent, setLoadingContent] = useState(false);
@@ -151,11 +153,8 @@ const NetworkReader = () => {
     setError("");
     setContent("");
     setDisplayTitle(chapter.title);
-    invokeBookSource<{
-      content: string;
-      displayTitle: string;
-      fromCache: boolean;
-    }>("getChapterContent", {
+    setFallbackSource("");
+    invokeBookSource<NetworkChapterContent>("getChapterContent", {
       sourceUrl: meta.sourceUrl,
       book: { ...meta, chapters },
       chapterIndex,
@@ -164,6 +163,7 @@ const NetworkReader = () => {
         if (token !== requestRef.current) return;
         setContent(data.content || "");
         setDisplayTitle(data.displayTitle || chapter.title);
+        setFallbackSource(data.fallbackSourceName || "");
       })
       .catch((contentError) => {
         if (token !== requestRef.current) return;
@@ -326,6 +326,11 @@ const NetworkReader = () => {
               <h1 className="network-reader-chapter-title">
                 {displayTitle}
               </h1>
+              {fallbackSource ? (
+                <div className="network-reader-fallback-source">
+                  已切换来源：{fallbackSource}
+                </div>
+              ) : null}
               {content ? (
                 <div
                   className="network-reader-content"

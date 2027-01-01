@@ -176,3 +176,9 @@
 .network-reader-catalog-item.volume:hover {
   background: transparent;
 }
+.network-reader-fallback-source {
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: #8a7f63;
+  }
+

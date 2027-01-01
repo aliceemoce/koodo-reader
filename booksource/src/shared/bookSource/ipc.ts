@@ -298,6 +298,8 @@ export type BookSourceIpcApi = {
     content?: string;
     fromCache?: boolean;
     displayTitle?: string;
+    fallbackSourceUrl?: string;
+    fallbackSourceName?: string;
     logs?: string[];
     message?: string;
   }>;

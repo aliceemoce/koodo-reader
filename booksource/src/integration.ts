@@ -37,6 +37,8 @@ import {
   searchBook,
 } from "./main/bookSource/engine/webBook";
 import { getChapterContentWithCache } from "./main/bookSource/engine/getChapterContentWithCache";
+import { detectBrokenLayout } from "./main/bookSource/engine/layoutHealth";
+import { findFallbackChapterContent } from "./main/bookSource/engine/sourceFallback";
 import { setInteractiveVerificationEnabled } from "./main/bookSource/engine/sourceVerification";
 import { setWebViewAllowed } from "./main/bookSource/engine/runtimeFlags";
 
@@ -594,7 +596,13 @@ async function handleGetChapterList(payload: Payload): Promise<BookChapter[]> {
 async function handleGetChapterContent(
   payload: Payload,
   storagePath: string
-): Promise<{ content: string; displayTitle: string; fromCache: boolean }> {
+): Promise<{
+  content: string;
+  displayTitle: string;
+  fromCache: boolean;
+  fallbackSourceUrl?: string;
+  fallbackSourceName?: string;
+}> {
   const sourceUrl = asString(payload.sourceUrl);
   const source = getBookSource(sourceUrl);
   if (!source) throw new Error("书源不存在");
@@ -633,6 +641,40 @@ async function handleGetChapterContent(
         chapterUrls,
       }
     );
+
+    // 坏排版体检：判定为断句/空行时，在其余启用源回退取分段正常的正文。
+    const health = detectBrokenLayout(result.content);
+    if (health.broken) {
+      logs.push(`[fallback] 原源排版异常（${health.reason}），尝试换源`);
+      const fallback = await findFallbackChapterContent(
+        listEnabledTextSources(),
+        source.bookSourceUrl,
+        metaToEngineBook(meta),
+        {
+          title: chapter.title,
+          url: chapter.url,
+          index: chapterIndex,
+          isVolume: Boolean(chapter.isVolume),
+          tag: chapter.tag,
+        },
+        logs,
+        {
+          cacheDir: chapterCacheDir(storagePath),
+          chapterUrls,
+        },
+      );
+      if (fallback) {
+        return {
+          content: fallback.content,
+          displayTitle: fallback.displayTitle || chapter.title,
+          fromCache: fallback.fromCache,
+          fallbackSourceUrl: fallback.sourceUrl,
+          fallbackSourceName: fallback.sourceName,
+        };
+      }
+      logs.push("[fallback] 无可用备选源，回退原源正文");
+    }
+
     return {
       content: result.content,
       displayTitle: result.displayTitle || chapter.title,

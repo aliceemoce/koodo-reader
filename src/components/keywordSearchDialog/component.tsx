@@ -35,6 +35,7 @@ import {
   saveKeywordSearchSession,
 } from "../../utils/keywordSearch/storage";
 import {
+  getKeywordSearchableBooks,
   startKeywordSearchJob,
   stopKeywordSearchJob,
 } from "../../utils/keywordSearch/job";
@@ -605,8 +606,7 @@ const KeywordSearchDialog = ({
     setMiningPlan(plan);
     setMiningScanning(true);
     try {
-      const rawBooks = await BookUtil.getAllBooks();
-      const books = Array.isArray(rawBooks) ? rawBooks : [];
+      const books = await getKeywordSearchableBooks();
       const result = await buildKeywordMiningResult({
         books: books as KeywordSearchBook[],
         requirement,

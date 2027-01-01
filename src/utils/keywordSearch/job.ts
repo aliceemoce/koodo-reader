@@ -1,5 +1,6 @@
 import toast from "react-hot-toast";
 import BookUtil from "../file/bookUtil";
+import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import { runKeywordSearch } from "./engine";
 import {
   saveCombinedKeywordSearch,
@@ -18,6 +19,30 @@ let jobSeq = 0;
 let cancelCurrentJob: (() => void) | null = null;
 
 const isCurrentJob = (jobId: number): boolean => jobId === jobSeq;
+
+/**
+ * 全书搜索 / 全库统计使用的书目：排除已移入回收站（deletedBooks）的书，
+ * 避免清理掉的重复书继续出现在搜索结果里。
+ */
+export const getKeywordSearchableBooks = async (): Promise<
+  KeywordSearchBook[]
+> => {
+  const rawBooks = await BookUtil.getAllBooks();
+  const books = Array.isArray(rawBooks) ? rawBooks : [];
+  let deletedKeys: string[] = [];
+  try {
+    deletedKeys = (ConfigService.getAllListConfig("deletedBooks") as
+      | string[]
+      | null) || [];
+  } catch (error) {
+    deletedKeys = [];
+  }
+  if (!deletedKeys.length) return books as KeywordSearchBook[];
+  const deletedSet = new Set(deletedKeys.map((key) => String(key)));
+  return (books as KeywordSearchBook[]).filter(
+    (book: any) => !deletedSet.has(String(book?.key ?? ""))
+  );
+};
 
 export const stopKeywordSearchJob = (): void => {
   cancelCurrentJob?.();
@@ -146,9 +171,8 @@ export const startKeywordSearchJob = async (
   };
 
   try {
-    const rawBooks = await BookUtil.getAllBooks();
+    const books = await getKeywordSearchableBooks();
     if (!isCurrentJob(jobId)) return;
-    const books = Array.isArray(rawBooks) ? rawBooks : [];
     if (books.length === 0) {
       finishJob({ cancelled: true });
       toast.error("书架里还没有书籍");
